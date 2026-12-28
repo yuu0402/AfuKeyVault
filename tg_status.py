@@ -154,7 +154,9 @@ class AlertClock:
             with tempfile.NamedTemporaryFile(dir=self.folder, delete=False) as f:
                 tmp = f.name
                 try:
-                    f.write(('%.3f\n' % time.time()).encode('ascii'))
+                    # Truncate instead of rounding the clock into the future on rapid restarts.
+                    seconds, millis = divmod(int(time.time()*1000), 1000)
+                    f.write(('%d.%03d\n' % (seconds, millis)).encode('ascii'))
                     f.flush()
                     os.fsync(f.fileno())
                     os.replace(tmp, self.path)

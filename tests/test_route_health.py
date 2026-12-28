@@ -29,6 +29,13 @@ class AlertTests(unittest.TestCase):
                 self.assertEqual(wire.call_args.args[1], 'sendMessage')
                 self.assertEqual(bot.previous, ('off',))
 
+    def test_save_cannot_round_into_future(self):
+        with tempfile.TemporaryDirectory() as d, patch.object(tg.time, 'time', return_value=1000.0009):
+            clock = tg.AlertClock(Path(d))
+            clock.save()
+            self.assertLessEqual(float(clock.path.read_text()), time.time())
+            self.assertLess(time.monotonic()-clock.last(), 1)
+
     def test_invalid_clock_is_not_authority(self):
         with tempfile.TemporaryDirectory() as d:
             clock = tg.AlertClock(Path(d))

@@ -218,11 +218,21 @@ def credential_inventory(args):
         name = titles.get(x.get('kind'), '其他')
         counts = groups.setdefault(name, dict(总数=0, 已过期=0, 即将到期=0, 期限外=0, 日期未知=0))
         counts['总数'] += 1
-        try:
-            due = datetime.fromisoformat(x['expires_at'].replace('Z', '+00:00'))
+        # As on the web, use the earliest valid instant, not a lexical comparison.
+        dates = []
+        for source in (x, x.get('quota')):
+            if not isinstance(source, dict):
+                continue
+            try:
+                due = datetime.fromisoformat(source['expires_at'].replace('Z', '+00:00'))
+                if due.tzinfo is not None:
+                    dates.append(due.astimezone(timezone.utc))
+            except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
+                continue
+        bucket = '日期未知'
+        if dates:
+            due = min(dates)
             bucket = '已过期' if due <= now else '即将到期' if due <= now + timedelta(days=days) else '期限外'
-        except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
-            bucket = '日期未知'
         counts[bucket] += 1
     counts = asset_types.quota_counts(rows, now)
     return {'天数': days, '按类型': groups,

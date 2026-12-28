@@ -82,6 +82,54 @@ class LinuxVault(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             recovery.snapshot(self.store,path)
 
+    def test_mixed_snapshot_retry_and_report(self):
+        import vault_recovery as recovery, v5_state as vs
+        import tg_status, secret_items
+        from vault_data import item_from_record, Store, PublicFields
+        from asset_types import quota_counts
+        self.store.path = self.store.path.resolve()
+        with self.store.locked() as fd:
+            vid, state = self.store.load(fd)
+            key = item_from_record(dict(provider='other',label='Demo',base_url='https://api.deepseek.com',
+                                        api_key='disposable-fixture-test'))
+            acct = item_from_record(dict(kind='account',provider='other',label='Demo account'))
+            state['items'] = {row['id']:row for row in (key,acct)}
+            vs.upgrade(state)
+            key.update(allow_ai=True,watch=True,quota=dict(state='available',display='summary'))
+            key['quota_v5'].update(state='available',remaining=7,unit='CNY',checked_at=vs.now(),vendor='deepseek')
+            secret_items.edit(state,dict(kind='ssh',api_key='synthetic-only-ssh'))
+            secret_items.edit(state,dict(kind='password',api_key='synthetic-only-password'))
+            self.store.save(fd,vid,state)
+        cc = {name:dict(item_id=None) for name in ('claude','codex')}
+        view = vs.item_view(key,cc,PublicFields([key]))
+        self.assertEqual(tg_status.quota_reader(self.store)(),quota_counts([view]))
+        self.assertEqual(quota_counts([view])['positive'],1)
+        path = self.data.resolve()/'mixed.afu'
+        sha = recovery.snapshot(self.store,path)
+        failed = self.data.resolve()/'incomplete'
+        def unavailable(action, ident, payload):
+            if action == 'seal':
+                raise VaultError('fixture')
+            return self.store.codec(action,ident,payload)
+        with self.assertRaises(VaultError):
+            recovery.restore(path,unavailable,sha,failed)
+        self.assertFalse((failed/'vault.bin').exists())
+        with self.assertRaises(FileExistsError):
+            recovery.restore(path,self.store.codec,sha,failed)
+        new = self.data.resolve()/'retry'
+        self.assertEqual(recovery.restore(path,self.store.codec,sha,new),4)
+        store = Store(new,self.store.codec)
+        with store.locked() as fd:
+            _, restored = store.load(fd)
+        for table in ('items','secrets'):
+            self.assertEqual(set(restored[table]),set(state[table]))
+            for ident, row in restored[table].items():
+                old = state[table][ident]
+                self.assertEqual(row['kind'],old['kind'])
+                self.assertTrue(row.get('secret')==old.get('secret') and row.get('key')==old.get('key'))
+                self.assertTrue(row['paused'] and not row['allow_ai'] and not row['watch'])
+        self.assertEqual(path.read_bytes(),self.blob.read_bytes())
+
     def test_snapshot_wrong_key_tampering_and_permissions(self):
         import hashlib, vault_recovery as recovery
         self.store.path = self.store.path.resolve()

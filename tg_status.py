@@ -208,10 +208,26 @@ def quota_reader(store):
     """Keep all data inside this callback; the monitor only gets integer buckets."""
     from asset_types import quota_counts
 
+    def projected(row):
+        # Match the read-only overview's unit, old snapshot and confirmation checks.
+        if row.get('kind') != 'api_key' or 'quota_v5' not in row or 'base_url' not in row:
+            return row
+        import account_usage
+        import v5_state as vs
+        from quota.integration import quota_view
+        try:
+            current = vs.shown(row)
+            view = quota_view(current)
+            if vs.login_at_home(current):
+                view = account_usage.panel(view, account_usage.view(current, current['key']))
+            return dict(kind='api_key', quota=vs.metrics(current), quota_view=view)
+        except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError, IndexError):
+            return dict(kind='api_key')  # malformed record: unknown, never substitute a legacy amount
+
     def read():
         with store.locked() as fd:
             _, state = store.load(fd)
-            return quota_counts(state['items'].values())
+        return quota_counts(projected(row) for row in state['items'].values())
     return read
 
 

@@ -17,7 +17,8 @@ def quota_counts(rows, now=None):
         if row.get('kind') != 'api_key':
             continue
         out['total'] += 1
-        q = row.get('quota') if 'quota' in row else row.get('quota_v5')
+        # Stored quota is a display stub; overview rows already expose normalized quota.
+        q = row.get('quota_v5', row.get('quota'))
         q = q if isinstance(q, dict) else {}
         value = q.get('remaining')
         bucket = 'unknown'

@@ -169,6 +169,41 @@ class LocalProfiles(TestCase):
             self.assertNotIn('sensitive-data',str(out))
             self.assertEqual(out['模型钥匙额度快照']['未知'],3)
 
+    def test_dual_quota_source(self):
+        from datetime import datetime, timezone
+        import tg_status
+        now = datetime.now(timezone.utc).isoformat()
+        rows = []
+        for n in (7, 0, None):
+            data = dict(state='available', checked_at=now, remaining=n)
+            rows.append(dict(kind='api_key', quota=dict(state='available',display='legacy'), quota_v5=data))
+        rows.append(dict(kind='api_key',quota=rows[0]['quota_v5'],quota_v5=dict(state='unknown')))
+        rows.append(dict(kind='api_key',quota={},quota_v5=dict(rows[0]['quota_v5'],stale=True)))
+        store = NS(locked=contextlib.nullcontext,load=lambda fd:(1,dict(items=dict(enumerate(rows)))))
+        counts = tg_status.quota_reader(store)()
+        visible = [dict(kind=x['kind'],quota=x['quota_v5']) for x in rows]
+        with patch.object(mcp,'overview',return_value=dict(items=visible)):
+            out = mcp.credential_inventory({})['模型钥匙额度快照']
+        self.assertEqual(counts,dict(total=5,positive=1,zero=1,unknown=2,stale=1))
+        self.assertEqual([counts[k] for k in ('total','positive','zero','stale','unknown')],
+                         [out[k] for k in ('共','有余量','读数为零','旧或待确认','未知')])
+
+    def test_provider_expiry(self):
+        from datetime import datetime, timezone, timedelta
+        class Frozen(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return cls(2026,12,28,0,tzinfo=timezone.utc)
+        def row(a,b):
+            return dict(kind='api_key',expires_at=a,quota=dict(expires_at=b))
+        rows = [row(None,'2026-12-28T00:00:00Z'),row('invalid','2027-01-04T08:00:00+08:00'),
+                row('2027-02-01T00:00:00Z','2026-12-29T00:00:00Z'),
+                row('2026-12-26T00:00:00Z','2027-02-01T00:00:00Z'),
+                row('2027-01-04T00:00:01Z','bad'),row(None,'2026-12-28')]
+        with patch.object(mcp,'overview',return_value=dict(items=rows)),patch('datetime.datetime', Frozen):
+            bucket=mcp.credential_inventory(dict(days=7))['按类型']['模型钥匙']
+        self.assertEqual(bucket,dict(总数=6,已过期=2,即将到期=2,期限外=1,日期未知=1))
+
     def test_inventory_fixed_output(self):
         from datetime import datetime, timezone, timedelta
         now = datetime.now(timezone.utc)

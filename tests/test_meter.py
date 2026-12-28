@@ -19,6 +19,178 @@ class Usage(unittest.TestCase):
     def setUp(self):
         tmp=tempfile.TemporaryDirectory(dir=ROOT); self.addCleanup(tmp.cleanup)
         self.p=m.Path(tmp.name); self.f=self.p/(ID+'.json')
+    def agy(self):
+        buckets = [dict(window='weekly', remaining_fraction=0, reset_time=m.stamp(T+60)),
+                   dict(window='5h', remaining_fraction=.653, reset_time='bad')]
+        groups = [dict(name='Gemini Models', buckets=buckets),
+                  dict(name='Claude and GPT models', buckets=[dict(window='weekly')])]
+        return dict(status='SUCCESS', response='private', usage=dict(total_tokens=99),
+                    command=dict(name='usage', data=dict(groups=groups)))
+
+    def test_agy_whitelist(self):
+        doc = self.agy()
+        result = m.agy_report(doc, T, 'test')
+        self.assertNotIn('private', str(result))
+        self.assertNotIn('tokens', str(result))
+        a,b,c = result['windows']
+        self.assertEqual((a['group'],a['window'],a['fraction'],a['reset']),('Gemini','每周',0,m.stamp(T+60)))
+        self.assertEqual((b['window'],b['fraction'],b['reset']),('5 小时',.653,None))
+        self.assertEqual((c['group'],c['fraction']),('Claude / GPT',None))
+        for n in (False, -1, 1.1, '0', None, float('nan')):
+            doc['command']['data']['groups'][0]['buckets'][0]['remaining_fraction']=n
+            self.assertIsNone(m.agy_report(doc,T,'test')['windows'][0]['fraction'])
+        with self.assertRaises(m.Unavailable):
+            m.agy_report(dict(doc,status='FAILED'),T,'test')
+        with self.assertRaises(ValueError):
+            m.snapshot(doc,T)
+
+    def test_agy_invocation(self):
+        exe = self.p/'.local/bin/agy'
+        exe.parent.mkdir(parents=True)
+        exe.touch(mode=0o700)
+        def proc(data):
+            return NS(returncode=0, stdout=data)
+        with patch.object(m.Path,'home',return_value=self.p),patch.object(m.subprocess,'run') as run:
+            help_text = proc(b'  usage  Show account quota usage')
+            run.side_effect=[help_text,proc(json.dumps(self.agy()).encode())]
+            self.assertEqual(m.local_agy()[0]['windows'][0]['fraction'],0)
+            self.assertEqual(run.call_args.args[0],[str(exe),'usage','--json'])
+            self.assertEqual(run.call_args.kwargs['stdin'],m.subprocess.DEVNULL)
+            run.side_effect=[proc(b'no subcommand')]
+            self.assertIn('reason',m.local_agy()[0])
+            self.assertEqual(run.call_count,3)
+            run.side_effect=[help_text,m.subprocess.TimeoutExpired('agy',25)]
+            self.assertIn('超时',m.local_agy()[0]['reason'])
+            exe.chmod(0o777)
+            self.assertIn('reason',m.local_agy()[0])
+            self.assertEqual(run.call_count,5)
+
+    def test_agy_collection(self):
+        with patch.dict(m.os.environ,AFU_AGY_USAGE=''):
+            w=m.Meter(local_clients=True)
+        w.root=self.p/'absent'
+        r=m.agy_report(self.agy(),T,'test')
+        with patch.object(m,'local_agy',return_value=[r]) as local,patch.object(m,'client_activity',return_value=[]):
+            w.poll_agy()
+            local.assert_not_called()
+            w.poll_agy(True)
+            for _ in range(100):
+                if not w.agy_busy: break
+                time.sleep(.01)
+            w.poll_agy()
+            self.assertEqual(w.google_view()['google_usage'],[r])
+            self.assertEqual(w.client_view(),[])
+            w.poll_agy(False)
+            self.assertNotIn('google_usage',w.google_view())
+            w.local_clients=False
+            w.poll_agy(True)
+            local.assert_called_once()
+            w.root=self.p
+            file=self.p/'antigravity.json'
+            file.write_text(json.dumps(self.agy()))
+            file.chmod(0o644)
+            w.collect([])
+            self.assertIn('0600',w.google_view()['google_usage'][0]['reason'])
+            file.chmod(0o600)
+            w.collect([])
+            self.assertEqual(w.google_view()['google_usage'][0]['period'],'文件快照')
+            self.assertNotIn('private',str(w.google_view()))
+
+            w.local_clients=True
+            w.agy_enabled=True
+            w.agy_results=[m.missing('Antigravity','unavailable')]
+            self.assertEqual(w.google_view()['google_usage'][1]['period'],'文件快照')
+            w.agy_results=[r]
+            self.assertEqual(w.google_view()['google_usage'],[r])
+
+    def test_agy_owner_toggle(self):
+        activity=NS(local_clients=True,host_cli=True,poll_agy=Mock())
+        state=dict(devices={'d':dict(label='普通')})
+        store=NS(locked=contextlib.nullcontext,load=lambda fd:('vid',state))
+        api=NS(online=True,store=store,activity=activity)
+        h=NS(path='/v5/antigravity',command='POST',guard=Mock(),headers=Message(),assistant=False,
+             server=NS(api=api),body=lambda:{'enabled':True},session=lambda:('auth','d'),answer=Mock())
+        with patch.object(web,'require_device',return_value='d'),patch.object(si,'owner',return_value=False) as owner:
+            web.Handler.handle_one(h)
+            self.assertEqual(h.answer.call_args.args[1],403)
+            owner.return_value=True
+            h.assistant=True
+            web.Handler.handle_one(h)
+            self.assertEqual(h.answer.call_args.args[1],403)
+            h.assistant=False
+            h.body=lambda:{'enabled':1}
+            web.Handler.handle_one(h)
+            self.assertEqual(h.answer.call_args.args[1],400)
+            activity.poll_agy.assert_not_called()
+            h.body=lambda:{'enabled':True}
+            web.Handler.handle_one(h)
+            activity.poll_agy.assert_called_once_with(True)
+            self.assertEqual(h.answer.call_args.args[0],{'ok':True})
+
+    def test_latest_unlimited(self):
+        limit=self.quota_page(True,-1)
+        limit['timeSeries'][0]['points'].append(dict(interval=dict(endTime=m.stamp(T-86400)),value=dict(int64Value='100')))
+        _,f=call({},limit,{})
+        with patch.object(m,'google_session',side_effect=f):
+            r=m.project_report(DOC['project'],'vertex',T,float('inf'))
+        self.assertEqual(r['readings'],[])
+        self.assertIn('reason',r)
+
+    def quota_page(self, limit, n, host='aiplatform.googleapis.com'):
+        label = dict(quota_metric=host+'/test',limit_name='per-minute',method='generate')
+        metric = dict(type='serviceruntime.googleapis.com/quota/'+('limit' if limit else 'rate/net_usage'),labels=label)
+        r = dict(type='consumer_quota',labels=dict(project_id=DOC['project'],service=host,location='global'))
+        points = [dict(interval=dict(startTime=m.stamp(T-60),endTime=m.stamp(T)),value=dict(int64Value=str(n)))]
+        return dict(timeSeries=[dict(resource=r,metric=metric,metricKind='GAUGE' if limit else 'DELTA',points=points)])
+
+    def test_studio_and_vertex(self):
+        vertex = page(7)
+        labels = vertex['timeSeries'][0]['resource']['labels']
+        labels['service']='aiplatform.googleapis.com'
+        del labels['credential_id']
+        client,f=call(vertex,self.quota_page(True,250),self.quota_page(False,0),page(9),{},403)
+        with patch.object(m,'google_session',side_effect=f):
+            a=m.project_report(DOC['project'],'vertex',T,float('inf'))
+            b=m.project_report(DOC['project'],'studio',T,float('inf'))
+        self.assertEqual((a['requests'],b['requests']),(7,9))
+        self.assertEqual([r['value'] for r in a['readings']],[250,0])
+        self.assertNotIn('remaining',str(a))
+        self.assertEqual(b['readings'],[])
+        self.assertIn('权限',str(b['notes']))
+        self.assertNotIn('credential_id',str(client.get.call_args_list))
+        self.assertIn('generativelanguage.googleapis.com',str(client.get.call_args))
+        self.assertIn('aiplatform.googleapis.com',str(client.get.call_args_list[0]))
+
+    def test_quota_reject_partial(self):
+        wrong=self.quota_page(False,15)
+        wrong['timeSeries'][0]['points'][0]['interval']['startTime']=m.stamp(T-180)
+        client,f=call(page(3),dict(self.quota_page(True,100),nextPageToken='another'),429,wrong)
+        with patch.object(m,'google_session',side_effect=f):
+            r=m.project_report(DOC['project'],'vertex',T,float('inf'))
+        self.assertIn('reason',r)
+        self.assertEqual(r['readings'],[])
+        self.assertNotIn('requests',r)
+        self.assertIn('限流',r['reason'])
+        self.assertNotIn('100',r['reason'])
+
+    def test_project_bindings(self):
+        path=self.p/'google-projects.json'
+        spec=dict(project=DOC['project'],services=['studio','vertex'])
+        with patch.object(m,'google_session',side_effect=m.Unavailable('需要授权')) as session:
+            for bad in [[spec,spec],[dict(spec,project='../file')],[dict(spec,services=['other'])],[dict(spec,key='private')]]:
+                path.write_text(json.dumps(dict(projects=bad)))
+                path.chmod(0o600)
+                r=m.google_file(path,float('inf'))
+                self.assertIn('reason',r[0])
+                self.assertNotIn('private',str(r))
+            session.assert_not_called()
+            path.write_text(json.dumps(dict(projects=[spec])))
+            w=m.Meter(self.p)
+            w.collect([])
+            self.assertEqual([x['source'] for x in w.google_view()['google_usage']],['AI Studio','Vertex AI'])
+            self.assertEqual(session.call_count,2)
+            self.assertIn('授权',str(w.google_view()))
+
     def test_google(self):
         c,f=call(dict(page(2),nextPageToken='more'),page(7))
         self.assertEqual(m.monitoring(DOC,T,f)['requests'],9)
@@ -99,9 +271,13 @@ class Usage(unittest.TestCase):
             stack.enter_context(patch.object(si,'views',side_effect=views))
             owner=stack.enter_context(patch.object(si,'owner',return_value=True))
             w.clients=[{'source':'Codex','input':5}]
+            w.google=[m.agy_report(self.agy(),T,'test')]
             def projected():
                 data=api.Service.dispatch_v2(srv,'GET','/v2/overview',None,{},time.monotonic()+5)
                 self.assertEqual('client_activity' in data,owner.return_value)
+                self.assertEqual('google_usage' in data,owner.return_value)
+                if owner.return_value:
+                    self.assertEqual(data['google_usage'][0]['source'],'Antigravity')
                 return data['items']
             items,_=report.annotate(projected());self.assertEqual(items[0]['activity_usage']['tokens'],456)
             owner.return_value=False; x=projected()[0];self.assertTrue(x['usage_owner_required']);self.assertNotIn('activity_usage',x)

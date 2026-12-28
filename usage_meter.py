@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+import subprocess
 import ark_usage
 import usage_sources as sources
 import stat
@@ -34,6 +35,8 @@ def result(source, period, at, **values):
 
 def snapshot(doc, at):
     # Only whitelist counters. A CLI JSON reply may also contain private text.
+    if isinstance(doc.get('command'), dict) and doc['command'].get('name') == 'usage':
+        raise ValueError('Use antigravity.json for quota reports')
     stats = doc.get('stats', doc)
     models = stats.get('metrics', stats).get('models')
     if models is not None:
@@ -131,52 +134,243 @@ def google_session():
         raise Unavailable('Google 监控未授权，请检查应用默认凭据（ADC）') from None
 
 
+def timestamp(value):
+    if not isinstance(value, str) or not 10 < len(value) <= 40:
+        raise ValueError('timestamp')
+    dt = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if dt.tzinfo is None:
+        raise ValueError('timezone')
+    return dt.timestamp()
+
+
+def agy_report(doc, at, period):
+    cmd = doc.get('command') or {}
+    if doc.get('status') != 'SUCCESS' or cmd.get('name') != 'usage':
+        raise Unavailable('请在服务机检查 Antigravity 登录和 agy usage --json')
+    rows, seen = [], set()
+    groups = cmd['data']['groups']
+    if not isinstance(groups, list) or len(groups) > 24:
+        raise ValueError('groups')
+    for i, group in enumerate(groups, 1):
+        name = {'gemini models':'Gemini', 'claude and gpt models':'Claude / GPT',
+                'gemini':'Gemini', 'claude':'Claude', 'gpt':'GPT'}.get(
+                    str(group.get('name')).lower(), '模型组 ' + str(i))
+        for bucket in group['buckets']:
+            win = {'weekly':'每周', '5h':'5 小时', 'daily':'每日'}.get(bucket.get('window'))
+            if not win:
+                continue
+            if (name, win) in seen:
+                raise ValueError('duplicate')
+            seen.add((name, win))
+            n = bucket.get('remaining_fraction')
+            if type(n) not in (float, int) or not 0 <= n <= 1:
+                n = None
+            try:
+                reset = stamp(timestamp(bucket.get('reset_time')))
+            except (ValueError, OverflowError, OSError):
+                reset = None
+            rows.append(dict(group=name, window=win, fraction=n, reset=reset))
+    if not rows:
+        raise Unavailable('没有可识别的额度窗口，未按零处理')
+    return dict(google=True, source='Antigravity', period=period, at=stamp(at), windows=rows)
+
+
+def missing(source, reason):
+    return dict(google=True, source=source, reason=reason)
+
+
+def local_agy():
+    # The installed CLI owns its login. No prompt, credentials, account ID or raw reply in the vault.
+    path = Path.home()/'.local/bin/agy'
+    try:
+        info = path.stat()
+        if (not stat.S_ISREG(info.st_mode) or info.st_uid not in (0, os.getuid())
+                or info.st_mode & 0o022 or not os.access(path, os.X_OK)):
+            raise ValueError('unsafe executable')
+        env = {k:os.environ[k] for k in ('HOME','LANG','TMPDIR','HTTPS_PROXY','NO_PROXY') if k in os.environ}
+        env.update(PATH='/usr/bin:/bin', NO_COLOR='1')
+        def invoke(args, timeout):
+            proc = subprocess.run([str(path), *args], cwd=Path.home(), env=env, timeout=timeout,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT if args == ['--help'] else subprocess.DEVNULL)
+            if proc.returncode or len(proc.stdout)>262144:
+                raise ValueError('cli')
+            return proc.stdout
+        if not re.search(rb'(?m)^\s*usage(?:\s|$)', invoke(['--help'], 5)):
+            raise ValueError('no usage subcommand')
+        doc = json.loads(invoke(['usage','--json'], 25))
+        return [agy_report(doc, time.time(), '本机登录')]
+    except FileNotFoundError:
+        return []
+    except subprocess.TimeoutExpired:
+        return [missing('Antigravity', '查询超时，稍后重试')]
+    except Exception:
+        return [missing('Antigravity', '请检查本机登录、CLI 版本及 agy usage --json 输出')]
+
+
+def series(client, project, labels, metric, resource, kind, start, now, deadline):
+    url = f'https://monitoring.googleapis.com/v3/projects/{project}/timeSeries'
+    filters = [f'metric.type="{metric}"', f'resource.type="{resource}"']
+    filters.extend(f'resource.labels.{k}="{v}"' for k,v in labels.items())
+    params = {'filter':' AND '.join(filters),'interval.startTime':stamp(start),
+              'interval.endTime':stamp(now),'pageSize':2000,'view':'FULL'}
+    for _ in range(12):
+        if time.monotonic() >= deadline:
+            raise Unavailable('本轮 Google 监控超时')
+        try:
+            reply = client.get(url, params=params.copy(), timeout=8, allow_redirects=False)
+        except Exception:
+            raise Unavailable('连接 Google 监控失败，请检查网络和 ADC 授权') from None
+        if reply.status_code != 200:
+            raise Unavailable({401:'Google 监控授权无效，请更新 ADC',
+                403:'Google 监控拒绝读取，请检查项目权限和 Monitoring API',
+                429:'Google 监控限流，稍后自动重试',400:'请核对 Google 项目和 API Key UID'}.get(
+                reply.status_code, 'Google 监控暂时不可用'))
+        data = reply.json()
+        if data.get('executionErrors') or data.get('unreachable') or data.get('error'):
+            raise Unavailable('Google 监控只返回部分结果，不显示合计')
+        for ts in data.get('timeSeries', []):
+            r = ts['resource']
+            if (ts['metricKind']!=kind or ts['metric']['type']!=metric or r['type']!=resource
+                    or any(r['labels'].get(k)!=v for k,v in labels.items())):
+                raise ValueError('series')
+            yield ts
+        if not data.get('nextPageToken'):
+            return
+        params['pageToken'] = data['nextPageToken']
+    raise Unavailable('Google 监控分页未读完，不显示合计')
+
+
+def counter(point):
+    n = point['value']['int64Value']
+    if not re.fullmatch('[0-9]{1,16}', n):
+        raise ValueError('counter')
+    return count(int(n))
+
+
+def request_total(client, project, labels, now, deadline):
+    metric = 'serviceruntime.googleapis.com/api/request_count'
+    total = None
+    for ts in series(client, project, labels, metric, 'consumed_api', 'DELTA', now-86400, now, deadline):
+        for p in ts['points']:
+            total = count((total or 0) + counter(p))
+    return total
+
+
+GOOGLE = {'studio':('AI Studio', 'generativelanguage.googleapis.com'),
+          'vertex':('Vertex AI', 'aiplatform.googleapis.com')}
+
+
+def quota_samples(client, project, labels, now, deadline, limit):
+    # Limit gauges and per-method deltas have different dimensions. Never subtract them.
+    suffix, kind, age = ('limit', 'GAUGE', 172800) if limit else ('rate/net_usage', 'DELTA', 900)
+    metric = 'serviceruntime.googleapis.com/quota/' + suffix
+    latest = {}
+    for ts in series(client, project, labels, metric, 'consumer_quota', kind, now-age, now, deadline):
+        meta = ts['metric']['labels']
+        parts = (meta['quota_metric'], ts['resource']['labels']['location'],
+                 meta['limit_name'] if limit else meta.get('method') or '全部方法')
+        if not all(isinstance(x,str) and 0<len(x)<=240 and x.isprintable() for x in parts):
+            raise ValueError('labels')
+        for point in ts['points']:
+            end = timestamp(point['interval']['endTime'])
+            if not now-age < end <= now:
+                continue
+            if not limit and end-timestamp(point['interval']['startTime']) != 60:
+                continue
+            n = point['value']['int64Value']
+            value = None if n == '-1' and limit else counter(point)
+            prev = latest.get(parts)
+            if prev and prev[0] == end and prev[1] != value:
+                raise Unavailable('同名指标存在多个数值，请到 Cloud Monitoring 核对')
+            if not prev or prev[0]<end:
+                latest[parts] = (end, value)
+            if len(latest)>200:
+                raise Unavailable('配额项过多，请到 Cloud Monitoring 查看')
+    return [dict(label=' · '.join(k), kind='上限' if limit else '最近一分钟样本',
+                 at=stamp(t), value=n) for k,(t,n) in sorted(latest.items()) if n is not None]
+
+
+def project_report(project, service, now, deadline):
+    title, host = GOOGLE[service]
+    labels = dict(project_id=project, service=host)
+    out = dict(google=True, source=title, project=project, period='项目共享', at=stamp(now),
+               notes=[], readings=[])
+    with google_session() as client:
+        for part in ('requests','limit','rate'):
+            try:
+                if part=='requests':
+                    n = request_total(client, project, labels, now, deadline)
+                    if n is not None:
+                        out['requests'] = n
+                    else:
+                        out['notes'].append('暂无请求统计')
+                else:
+                    rows = quota_samples(client, project, labels, now, deadline, part=='limit')
+                    out['readings'].extend(rows)
+                    if not rows:
+                        out['notes'].append('没有可见的固定上限' if part=='limit' else '暂无近期速率样本')
+            except Unavailable as e:
+                out['notes'].append(part+' · '+str(e))
+            except Exception:
+                out['notes'].append(part+' · 监控返回格式不匹配')
+    if not out['readings'] and 'requests' not in out:
+        out['reason'] = project+' · '+'；'.join(out['notes'])
+    return out
+
+
+def google_file(path, deadline):
+    snapshot = path.name == 'antigravity.json'
+    title = 'Antigravity' if snapshot else 'Google Cloud'
+    try:
+        doc, info = read_doc(path, time.time())
+        if info.st_mode & 0o077:
+            raise Unavailable('请将 '+path.name+' 权限设为 0600')
+        if snapshot:
+            return [agy_report(doc, info.st_mtime, '文件快照')]
+        pairs = []
+        if set(doc) != {'projects'} or not isinstance(doc['projects'], list):
+            raise ValueError('binding')
+        for spec in doc['projects']:
+            if (set(spec)!={'project','services'} or not isinstance(spec['services'], list)
+                    or not spec['services'] or not re.fullmatch('[a-z][a-z0-9-]{4,28}[a-z0-9]',spec['project'])):
+                raise ValueError('project')
+            for service in spec['services']:
+                if service not in GOOGLE:
+                    raise ValueError('service')
+                pairs.append((spec['project'], service))
+        if not 1<=len(pairs)<=8 or len(set(pairs))!=len(pairs):
+            raise ValueError('projects')
+        reports = []
+        for project, service in pairs:
+            try:
+                reports.append(project_report(project, service, time.time(), deadline))
+            except Unavailable as e:
+                reports.append(missing(GOOGLE[service][0], project+' · '+str(e)))
+            except Exception:
+                reports.append(missing(GOOGLE[service][0], project+' · 监控不可用'))
+        return reports
+    except FileNotFoundError:
+        return []
+    except Unavailable as e:
+        return [missing(title, str(e))]
+    except Exception:
+        return [missing(title, '请检查 '+path.name+' 的格式和权限')]
+
+
 def monitoring(doc, now, session=google_session):
     project, uid = doc['project'], doc['uid']
     if not re.fullmatch('[a-z][a-z0-9-]{4,28}[a-z0-9]',project) or not re.fullmatch(
             '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}',uid):
         raise ValueError('binding')
-    url = f'https://monitoring.googleapis.com/v3/projects/{project}/timeSeries'
     labels = dict(project_id=project,service='generativelanguage.googleapis.com',credential_id='apikey:'+uid)
-    metric = 'serviceruntime.googleapis.com/api/request_count'
-    filters = [f'metric.type="{metric}"','resource.type="consumed_api"']
-    filters.extend(f'resource.labels.{k}="{v}"' for k,v in labels.items())
-    params = {'filter':' AND '.join(filters),'interval.startTime':stamp(now-86400),
-              'interval.endTime':stamp(now),'pageSize':2000,'view':'FULL'}
-    total = points = 0
     with session() as client:
-        for _ in range(12):
-            try:
-                reply = client.get(url, params=params.copy(), timeout=8, allow_redirects=False)
-            except Exception:
-                raise Unavailable('连接 Google 监控失败，请检查网络和 ADC 授权') from None
-            if reply.status_code != 200:
-                raise Unavailable({401:'Google 监控授权无效，请更新 ADC',
-                    403:'Google 监控拒绝读取，请检查项目权限和 Monitoring API',
-                    429:'Google 监控限流，稍后自动重试',400:'请核对 Google 项目和 API Key UID'}.get(
-                    reply.status_code, 'Google 监控暂时不可用'))
-            data = reply.json()
-            if data.get('executionErrors') or data.get('unreachable') or data.get('error'):
-                raise Unavailable('Google 监控只返回部分结果，不显示合计')
-            for ts in data.get('timeSeries',[]):
-                r = ts['resource']
-                if (ts['metricKind']!='DELTA' or ts['metric']['type']!=metric or r['type']!='consumed_api'
-                        or any(r['labels'].get(k)!=v for k,v in labels.items())):
-                    raise ValueError('series')
-                for p in ts['points']:
-                    n = p['value']['int64Value']
-                    if not re.fullmatch('[0-9]{1,16}', n):
-                        raise ValueError('data')
-                    total += count(int(n)); points += 1
-            if not data.get('nextPageToken'):
-                if not points:
-                    raise Unavailable('Google 暂无匹配数据，请核对项目和 UID，监控可能有延迟')
-                return result('Google Cloud Monitoring', '近 24 小时', now, requests=total)
-            params['pageToken'] = data['nextPageToken']
-    raise Unavailable('Google 监控分页未读完，不显示合计')
+        total = request_total(client, project, labels, now, time.monotonic()+85)
+    if total is None:
+        raise Unavailable('Google 暂无匹配数据，请核对项目和 UID，监控可能有延迟')
+    return result('Google Cloud Monitoring', '近 24 小时', now, requests=total)
 
 
-def read_one(path, now, target=None, vendor=None, mode=None):
+def read_doc(path, now):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),'rb') as f:
         s = os.fstat(f.fileno())
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode & 0o022 or s.st_nlink!=1:
@@ -184,7 +378,11 @@ def read_one(path, now, target=None, vendor=None, mode=None):
         b = f.read(262145)
         if len(b)>262144 or s.st_mtime > now+60:
             raise ValueError('size or clock')
-    doc = json.loads(b)
+    return json.loads(b), s
+
+
+def read_one(path, now, target=None, vendor=None, mode=None):
+    doc, s = read_doc(path, now)
     if mode is not None:
         if s.st_mode & 0o077:
             raise Unavailable('请将用量绑定文件权限设为 0600')
@@ -224,6 +422,12 @@ class Meter:
     def __init__(self, root=None, *, local_clients=False):
         self.local_clients = local_clients
         self.clients = []
+        self.google = []
+        self.host_cli = root is None and os.getenv('AFU_AGY_USAGE') != '0'
+        self.agy_enabled = os.getenv('AFU_AGY_USAGE') == '1'
+        self.agy_busy = False
+        self.agy_next = 0
+        self.agy_results = []
         self.root = root or Path(os.getenv('AFU_USAGE_DIR') or Path.home()/'Library/Application Support/local.afukeyvault.web/usage')
         self.lock = threading.Lock()
         self.values = {}
@@ -232,6 +436,7 @@ class Meter:
         self.busy = False
 
     def tick(self, rows):
+        self.poll_agy()
         with self.lock:
             if self.busy or self.next > time.monotonic():
                 return
@@ -252,8 +457,49 @@ class Meter:
         with self.lock:
             return [dict(c) for c in self.clients]
 
+    def google_view(self):
+        with self.lock:
+            out = {}
+            live = []
+            if self.local_clients and self.host_cli:
+                out['agy_enabled'] = self.agy_enabled
+                out['agy_busy'] = self.agy_busy and self.agy_enabled
+                if self.agy_enabled:
+                    live = self.agy_results
+            rows = self.google
+            if live and not live[0].get('reason'):
+                rows = [r for r in rows if r['source']!='Antigravity']
+            if live or rows:
+                out['google_usage'] = live + rows
+            return out
+
+    def poll_agy(self, enabled=None):
+        # Consent lasts until restart. No vault entry or API key is ever passed to the CLI.
+        with self.lock:
+            if not self.local_clients or not self.host_cli:
+                return
+            if enabled is not None:
+                self.agy_enabled = enabled
+            if not self.agy_enabled or self.agy_busy or time.monotonic()<self.agy_next:
+                return
+            self.agy_busy = True
+            self.agy_next = time.monotonic()+300
+        def worker():
+            rows = []
+            try:
+                rows = local_agy() or [missing('Antigravity','服务用户未安装 ~/.local/bin/agy')]
+            finally:
+                with self.lock:
+                    self.agy_results = rows
+                    self.agy_busy = False
+        try:
+            threading.Thread(target=worker, name='agy-usage', daemon=True).start()
+        except RuntimeError:
+            with self.lock:
+                self.agy_busy = False
+
     def collect(self, ids):
-        fresh, reports = {}, {}
+        fresh, reports, google = {}, {}, []
         deadline = time.monotonic() + 90
         try:
             if self.local_clients:
@@ -301,10 +547,13 @@ class Meter:
                 except Exception:
                     value = dict(reason='用量来源格式不匹配，请核对绑定和统计字段')
                 fresh[ident] = value
+            google.extend(google_file(self.root/'antigravity.json', deadline))
+            google.extend(google_file(self.root/'google-projects.json', deadline))
         except OSError:
             fresh = {k:dict(reason='用量目录不可读，请检查属主及权限（0700）') for k in ids}
         finally:
             with self.lock:
+                self.google = google
                 self.values = fresh
                 self.reports = reports
                 self.busy = False

@@ -174,6 +174,26 @@ with sync_playwright() as pw:
         assert all(checks),checks
         print('PASS',width,'px: GitHub / Cloudflare token / Global Key, owner gate and required fields')
         assert js("() => { data.client_activity=[{source:'Codex',requests:332,input:52005610,output:104563,at:new Date().toISOString()}];const el=clientPart();document.querySelector('.front-col').append(el);return el.textContent.includes('52,005,610') && el.scrollWidth<=el.clientWidth+1 }")
+        assert js("""() => {
+          const saved=data.client_activity, at=new Date().toISOString();
+          data.agy_enabled=false;data.google_usage=[{google:true,source:'Antigravity',period:'本机登录',at,windows:[
+            {group:'Gemini',window:'5 小时',fraction:0,reset:new Date(Date.now()+86400000).toISOString()},
+            {group:'Gemini',window:'每周',fraction:.653},{group:'Claude / GPT',window:'每周',fraction:null},
+            {group:'其他',window:'每日',fraction:1,reset:'2022-01-01T00:00:00Z'}]},
+            {google:true,source:'AI Studio',period:'项目共享',at,project:'sample-project',requests:0,
+            readings:[{label:'a'.repeat(225),value:0,kind:'上限',at}]},
+            {google:true,source:'Vertex AI',reason:'权限不足'}];
+          const el=clientPart();document.querySelector('.front-col').append(el);
+          el.querySelector('details').open=true;
+          const t=el.textContent, card=coveragePanel().textContent, good=el.scrollWidth<=el.clientWidth+1;
+          const tpl=sourcePart({...byId('gem'),usage_capability:{vendor:'Gemini',mode:'需绑定'}}).textContent;
+          el.remove();delete data.agy_enabled;delete data.google_usage;data.client_activity=saved;
+          return good && ['Antigravity','剩余 0%','剩余 65.3%','Claude / GPT','未知','等待刷新','权限不足',
+              '52,005,610','AI Studio','上限','0 次'].every(w=>t.includes(w)) &&
+              !t.includes('NaN') && card.includes('开启自动查询') && card.includes('Vertex AI') && tpl.includes('google-projects.json');
+        }""")
+        print('PASS',width,'px: Antigravity windows, Studio quota and Vertex status')
+
         assert js("!trouble(byId('sh')) && !spent(byId('sh')) && !quotaOfPlan(byId('sh')).low")
         assert js("quotaOfPlan({membership:{remaining:0,total:100}}).out && !quotaOfPlan({service:'shodan',membership:{remaining:0}}).out")
         assert js("!trouble({kind:'platform',check:{state:'bad',cause:'other'}}) && !!trouble({kind:'platform',check:{state:'bad',cause:'rejected'}})")

@@ -314,6 +314,7 @@ class Service(API):
                                     entry['check']['owner_required']=True
                         self.activity.present(result['items'], kept, owner)
                         if owner:
+                            result.update(self.activity.google_view())
                             clients = self.activity.client_view()
                             if clients:
                                 result['client_activity'] = clients

@@ -1397,7 +1397,37 @@ function quickKeys() {
 
 let arrived = 0;  // when the front page first had its figures: its bars grow once, and never again
 function clientPart() {
-  const rows = Array.isArray(data.client_activity) ? data.client_activity : [];
+  const all = Array.isArray(data.client_activity) ? data.client_activity : [];
+  const rows = all, panels = (data.google_usage || []).map(googlePanel);
+  const cc = ccPart(rows);
+  return panels.length ? h('div', {class:'front-col'}, ...panels, cc) : cc;
+}
+function googlePanel(g) {
+  const note = t => h('p', {class:'foot',style:'overflow-wrap:anywhere'},t);
+  const at = t => new Date(t).toLocaleString('zh-CN', {hour12:false});
+  const old = reportOld(g);
+  const rows = g.windows || [];
+  const groups = [...new Set(rows.map(w => w.group))];
+  const quota = w => {
+    const expired = w.reset && Date.parse(w.reset) <= Date.now();
+    const left = w.fraction;
+    const pct = !Number.isFinite(left) ? '未知' : left > 0 && left < .001 ? '<0.1%' :
+      left < 1 && left > .999 ? '>99.9%' : +(left * 100).toFixed(1) + '%';
+    return cellOf(w.window, expired ? '等待刷新' : (old ? '上次剩余 ' : '剩余 ') + pct,
+      w.reset ? at(w.reset) + ' 重置' : '未返回重置时间');
+  };
+  const readings = g.readings || [];
+  return h('section',{class:'part'},secHead(g.source, g.reason ? '未查到' : old ? '旧读数' : g.period),
+    g.reason ? note(g.reason) : [
+      groups.map(name => [h('b',{},name), rows.filter(w=>w.group===name).map(quota)]),
+      Number.isFinite(g.requests) ? cellOf('近 24 小时请求', g.requests.toLocaleString('zh-CN') + ' 次') : null,
+      readings.length ? h('details',{},h('summary',{},'项目配额 · '+readings.length+' 项'),
+        readings.map(r => h('div',{},note(r.label),cellOf(r.kind, r.value.toLocaleString('zh-CN')),note(at(r.at))))) : null,
+      (g.notes || []).map(note),
+      note((g.project ? g.project+' · 项目共享，采样有延迟，不代表单把 Key 的余额。' :
+        '同组模型共用窗口，各窗口分别计算。') + ' 采集于 '+at(g.at))]);
+}
+function ccPart(rows) {
   if (!rows.length) return null;
   return h('section', {class:'part client-activity'}, secHead('本机用量', '近 24 小时'),
     rows.map(r => h('div', {class:'cell'},
@@ -1560,7 +1590,20 @@ function coveragePanel() {
   }
   const info=h('p',{class:'foot'},'共 '+list.length+' 条 · 按实际返回分组。余额、套餐、限速、单次回执和手动记录不能相加。点开条目查看来源。');
   const sections=[...groups].sort(([a],[b])=>Number(!/核对|待绑定|未分类/.test(a))-Number(!/核对|待绑定|未分类/.test(b)));
-  return h('div',{}, info, !list.length ? h('p',{class:'foot'},'暂无条目') : null,
+  const google = data.google_usage || [];
+  const toggle = typeof data.agy_enabled === 'boolean' ? h('section',{class:'part'},
+    secHead('Antigravity · 本机登录',data.agy_busy?'查询中':data.agy_enabled?'已开启':'未开启'),
+    h('p',{class:'foot'},'只读查询服务机当前登录账号，每 5 分钟更新，服务重启后恢复默认。与单把 Key 的开关无关。'),
+    h('button',{class:'chip',onclick:async e=>{
+      const button=e.currentTarget,enabled=!data.agy_enabled;
+      button.disabled=true;
+      try {
+        await call('/v5/antigravity',{enabled});
+        closeModal(); await load(true);
+        toast(enabled?'已开启，首次查询约需半分钟':'已停止自动查询');
+      } catch(err) {button.disabled=false;toast(err.message,'bad');}
+    }},data.agy_enabled?'停止自动查询':'开启自动查询')) : null;
+  return h('div',{}, info, toggle, google.map(googlePanel), !list.length ? h('p',{class:'foot'},'暂无条目') : null,
     sections.map(([label,items])=>h('details',{class:'part',open:/核对|待绑定|未分类/.test(label)},
       h('summary',{},label+' · '+items.length),items.map(x=>h('button',{class:'line act',onclick:()=>{closeModal();openDetail(x.id);}},
         h('span',{class:'line-text'},h('b',{style:'overflow-wrap:anywhere'},x.label || x.view?.vendor || '未命名'),
@@ -1596,6 +1639,12 @@ function sourcePart(x) {
       const expired=w.reset && Date.parse(w.reset)<=Date.now();
       return cellOf(unit[w.unit],expired?'已过重置时间':w.remaining+' / '+w.total,w.reset?'重置 '+whenRead(w.reset):'未返回重置时间');
     }),note('记录于 '+whenRead(rate.at)+' · 剩余 / 上限，不代表订阅或余额。')] : null,
+    cap.vendor==='Gemini' ? h('details',{}, h('summary',{},'Google AI Studio / Vertex AI 项目配额'),
+      note('项目共用配额。用只读 Cloud Monitoring 授权，项目模板保存为 usage/google-projects.json（0600）。不要填 Key。'),
+      h('button',{class:'chip',onclick:()=>copyPlain(JSON.stringify({projects:[{project:'your-project-id',services:['studio','vertex']}]}))},'复制项目模板'),
+      note('按 Key 查请求次数：另存 usage/'+x.id+'.json，填项目 ID 和 Key UID，不是 API Key。'),
+      h('button',{class:'chip',onclick:()=>copyPlain(JSON.stringify({source:'google',project:'your-project-id',uid:'KEY-UID'}))},'复制请求数模板'),
+      note('Antigravity 独立按本机 CLI 登录身份展示，不从 API Key 推断。')) : null,
     cap.vendor ? help : null);
 }
 
@@ -2784,7 +2833,8 @@ async function load(quiet) {
   if (openId && !sheet.hidden) openDetail(openId, true);
   clearTimeout(pollTimer);
   const waiting = data.probe_batch || data.items.some(x => x.probe_now && x.probe_now.state);
-  if (waiting) pollTimer = setTimeout(() => load(true), 5000);
+  if (waiting || data.agy_busy || data.agy_enabled || data.google_usage?.length)
+    pollTimer = setTimeout(() => load(true), waiting || data.agy_busy ? 5000 : 300000);
 }
 
 // Extra and optional: an older Mac service answers 404 and the page simply has no charts.

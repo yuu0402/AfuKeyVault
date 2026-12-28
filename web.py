@@ -324,6 +324,22 @@ class Handler(BaseHTTPRequestHandler):
                 if self.assistant:
                     self.server.intakes.spend("AI")
                 return self.answer(ai_intake.receive(self.server.api.store, auth, body))
+            if path == "/v5/antigravity":
+                import secret_items
+                api = self.server.api
+                if self.assistant or self.headers.get('User-Agent', '').lower().startswith('kv-mcp'):
+                    raise HttpError(403)
+                if set(body) != {'enabled'} or type(body['enabled']) is not bool:
+                    raise HttpError(400)
+                with api.store.locked() as fd:
+                    _, state = api.store.load(fd)
+                    device = require_device(state, auth, path)
+                    if not secret_items.owner(api.store, state, device):
+                        raise HttpError(403)
+                if not api.online or not api.activity.local_clients or not api.activity.host_cli:
+                    raise HttpError(404)
+                api.activity.poll_agy(body['enabled'])
+                return self.answer({'ok':True})
             if path == "/api/used":
                 return self.used(device, body)
             if path == "/api/signout-others":

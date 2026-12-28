@@ -204,6 +204,23 @@ python3 -B usage_sources.py --mode ali-team --profile PROFILE | docker compose e
 
 CLI 需支持表中的 API 版本。接口无权限、CLI 不支持或返回错误时，不推断为余额为零。参考：[百炼团队](https://help.aliyun.com/zh/model-studio/get-subscription-stats)、[腾讯个人](https://cloud.tencent.com/document/api/1823/140967)、[火山账户](https://docs.volcengine.com/docs/billing-center/query-balance-acct-query-user-account-balance-information)、[百度现金](https://cloud.baidu.com/doc/Finance/s/Skhtyytwu)、[AWS](https://docs.aws.amazon.com/cli/latest/reference/service-quotas/get-service-quota.html)。
 
+### Google AI：账户窗口与项目配额
+
+在所有者的首页或「用量覆盖」查看。约每 5 分钟随用量任务更新，页面显示采集时间；这些指标不加入现金余额或单把密钥额度。
+
+- **Antigravity（反重力）**：仅所有者可在「设置 → 数据 → 用量覆盖」开启自动查询，选择保留到服务重启。读取当前服务用户已登录的 `~/.local/bin/agy usage --json`（需支持 usage 子命令）。不执行模型提示，不读取登录文件。区分模型组、5 小时和每周窗口，按实际返回展示；缺失不是零，重置时间不是到期日。不推断套餐、加购积分或其他帐号。默认不运行，服务端 `AFU_AGY_USAGE=1` 可改为启动后自动查，`AFU_AGY_USAGE=0` 禁用这一功能。此为独立的主机级开关，暂停单条目不会停止它。查询失败与文件快照分别标注。
+- **VPS / Docker**：不自动调用宿主 CLI。可在私有用量目录放 `antigravity.json`，只保留官方返回里的 status、command.name 及 command.data.groups（组名和 buckets 内 window、remaining_fraction、reset_time）。文件时间作为快照时间；请保留原采集时间、不上传完整会话。无自动跨机器传输。
+- **Gemini API / AI Studio、Vertex AI**：每个项目只配一次。服务需 google-auth、requests 和已授权的只读 ADC（监控读取权限），在用量目录创建 `google-projects.json`（目录 0700，文件 0600，归服务用户，Docker 目录 `/state/data/usage`）。例如：
+
+```json
+{"projects":[{"project":"your-project-id","services":["studio","vertex"]}]}
+```
+
+可只选一种服务，至多 8 个不同的项目/服务组合。按服务显示 Cloud Monitoring 可见的过去 24 小时请求数（含失败请求）、固定上限及各方法最近可见的 60 秒速率样本。上限按日采样，速率有延迟；两者维度可能不同，不相减。动态共享容量、未发布的指标和权限不足均不能换算为剩余余额。单 Key 请求统计仍用原来的条目 ID.json 与 Key UID，不要填密钥。项目独立于条目，暂停单条不停止项目统计；移除相应项目绑定后下轮停用。
+
+参考：[Antigravity 用量](https://antigravity.google/docs/plans/) · [Gemini 项目限额](https://ai.google.dev/gemini-api/docs/rate-limits) · [Cloud Monitoring 指标](https://docs.cloud.google.com/monitoring/api/metrics_gcp_p_z) · [Vertex AI 共享容量](https://docs.cloud.google.com/gemini/platform/models/consumption-options/paygo/standard)
+
+
 ### 火山方舟 / 豆包
 
 1. 在方舟控制台核对所选身份的套餐开通管理页。或按 [官方 Ark CLI](https://github.com/volcengine/ark-cli) 文档安装并登录独立、最小只读权限的配置。这里的 PROFILE 是配置名称，不是密钥。先本地确认身份与条目归属相同；软件不会拿库中的推理 Key 去试不同账号。

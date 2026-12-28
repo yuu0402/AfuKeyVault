@@ -66,6 +66,87 @@ with sync_playwright() as pw:
         def check():
             assert not errors,errors
             assert not unexpected,unexpected
+        old=login('oldcl','other','Claude')
+        w=old['account_usage']
+        w.update(cause='temporary',stale=True,last_success_at='2026-01-02T03:04:05Z',
+                 reason='刚才没查成：暂时无法查询，数字是上次查到的',
+                 windows=[dict(name='5 小时',used=100,remaining=0,model='')])
+        old['membership']=dict(total=100,remaining=0,unit='%',sources={'remaining':'official'})
+        load([old])
+        result=js("""() => {
+          const x=byId('oldcl'), u=x.account_usage, detail=usagePart(x).innerText || usagePart(x).textContent;
+          const stale={...x,account_usage:null,kind:'platform',service:'other',check:{state:'bad',cause:'rate_limited'}};
+          const ago=new Date(Date.now()-10000).toISOString();
+          const win=win=>({...x,account_usage:{...u,stale:false,cause:'ok',last_success_at:new Date().toISOString(),windows:[win]}});
+          const ended=win({name:'5 小时',used:100,resets_at:ago});
+          const missing=win({name:'5 小时'});
+          const almost=win({name:'5 小时',used:99.99});
+          const full=win({name:'5 小时',used:100});
+          const model=win({name:'单模型',used:100,model:'demo'});
+          const z=win({name:'每周',used:0});
+          const multi={kind:'platform',service:'other',membership:{remaining:1,total:100,unit:'次',balances:{'次':1,'积分':93}}};
+          return {
+            staleFlag:!spent(x)&&!trouble(x)&&!detail.includes('用完了')&&detail.includes('上次')&&usageState(x).dot!=='good',
+            reset:!spent(ended)&&!usagePart(ended).textContent.includes('用完了')&&usagePart(ended).textContent.includes('待更新'),
+            missing:!usageSide(missing).text.includes('重置')&&usagePart(missing).textContent.includes('暂无读数'),
+            near:usageSide(almost).text!=='100%'&&!spent(almost),
+            full:usageState(full).dot==='arrears'&&usagePart(full).textContent.includes('用完了'),
+            model:usageState(model).dot!=='arrears'&&!spent(model),
+            zero:usageSide(z).text==='0%'&&!spent(z),
+            rate:!spent(stale)&&!trouble(stale)&&otherSide(stale).faint,
+            multi:!trouble(multi)&&!spent(multi)&&otherSide(multi).small.includes('另有'),
+            single:!!trouble({kind:'platform',membership:{remaining:0,total:20}}),
+            manual:!!trouble({...stale,membership:{remaining:0,total:20,sources:{remaining:'manual'}}}),
+            gh:!trouble({kind:'token',service:'github',membership:{remaining:0,total:10,sources:{remaining:'official'}}})
+          };
+        }""")
+        print('Quota assertions',width,result,flush=True)
+        assert all(result.values()),result
+        summary=loc('.overview-sync')
+        assert summary.count()==1 and '同步' in summary.inner_text()
+        assert js("Array.from(document.querySelectorAll('.overview-sync,.front,.signins')).every(el=>el.scrollWidth<=el.clientWidth+1)")
+        reads=[]
+        def refuse(r):
+            reads.append(r.request.method)
+            r.fulfill(status=403,json={'error':'invalid_origin','message':'页面来源不匹配'})
+        page.route('**/api/overview',refuse)
+        summary.locator('button').click()
+        loc('.banner').wait_for()
+        assert '来源' in loc('.banner').inner_text() and '上次' in loc('.banner').inner_text()
+        assert js("byId('oldcl').id==='oldcl'") and reads==['GET'],reads
+        page.unroute('**/api/overview',refuse)
+        def invalid(r): r.fulfill(status=200,content_type='text/html',body='not an overview')
+        page.route('**/api/overview',invalid)
+        js('load(true)')
+        assert '格式' in loc('.banner').inner_text() and js("!!byId('oldcl')")
+        page.unroute('**/api/overview',invalid)
+        def offline(r): r.abort()
+        page.route('**/api/overview',offline)
+        js('load(true)')
+        assert '内网' in loc('.banner').inner_text()
+        page.unroute('**/api/overview',offline)
+        loc('.banner button').click()
+        loc('.banner').wait_for(state='detached')
+        assert js("!!byId('oldcl')") and '同步' in summary.inner_text()
+        # A second successful read must win even if the first resolves later.
+        assert js("""async () => {
+          const real=window.fetch, queued=[];
+          window.fetch=(url,opts)=>url==='/api/overview'?new Promise(resolve=>queued.push(resolve)):real(url,opts);
+          const snap=label=>new Response(JSON.stringify({...data,items:data.items.map(x=>({...x,label}))}));
+          try {
+            const a=load(true), b=load(true);
+            queued[1](snap('newer')); await b;
+            queued[0](snap('older')); await a;
+            return byId('oldcl').label==='newer';
+          } finally {window.fetch=real;}
+        }""")
+        def logged_out(r): r.fulfill(status=401,json={'message':'请登录'})
+        page.route('**/api/overview',logged_out)
+        js('load(true)')
+        assert js("!data && !app.querySelector('.front') && !!app.querySelector('.login')")
+        page.unroute('**/api/overview',logged_out)
+        check()
+        print('PASS',width,'px: cached quota, expiry, partial quotas, overview GET, 403, HTML response, offline, retry',flush=True)
         sh=item('sh','platform','shodan','good', membership=dict(remaining=0,unit='次',balances={'次':0,'扫描积分':3,'解锁次数':2}))
         cli=item('cli','token',label='Gemini CLI 登录',activity_usage=dict(source='Gemini CLI',period='上次会话',at='2021-03-04T02:23:00Z',requests=0,tokens=456))
         gem=item('gem','api_key',state='good',provider='gemini')

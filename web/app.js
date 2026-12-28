@@ -111,26 +111,32 @@ function toast(text, kind) {
 }
 
 async function call(path, body) {
-  let res;
+  let res, out;
   // On the Mac itself the session is this tab's own and is sent by hand; a phone uses its cookie.
+  const timeout = path === '/api/overview' ? new AbortController() : null;
   const held = sessionStorage.getItem('kv');
   const mine = held ? {'X-KV-Session': held} : {};
+  const timer = timeout && setTimeout(() => timeout.abort(), 15000);
   try {
-    res = await fetch(path, body === undefined ? {cache: 'no-store', headers: mine} :
+    res = await fetch(path, body === undefined ? {cache: 'no-store', headers: mine, signal: timeout?.signal} :
       {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json', 'X-KV': '1', ...mine}, body: JSON.stringify(body)});
+    out = (await res.json().catch(() => null)) || {};
+    if (timeout?.signal.aborted) throw new Error('timeout');
   } catch (e) {
     const error = new Error('连不上家里的 Mac。');
     error.offline = true;
     throw error;
+  } finally { if (timer) clearTimeout(timer); }
+  if (res.ok && path === '/api/overview' && (!Array.isArray(out.items) || !Array.isArray(out.summary?.vendors) || !out.items.every(row => row && typeof row.id === 'string' && row.view && typeof row.view === 'object') || !out.summary.vendors.every(g => g && typeof g.name === 'string'))) {
+    throw new Error('概览格式异常，请确认打开的是钥匙库内网地址。');
   }
-  const out = await res.json().catch(() => ({}));
   if (!res.ok) {
     if (res.status === 401 && path !== '/api/login') {
       const had = !!data;
       data = null; closeAll(); showLogin(had ? '登录过期了。照下面三步重新登录就行，钥匙都还在。' : '');
       if (had && shell) shell.postMessage({do: 'relogin'});
     }
-    throw Object.assign(new Error((path.startsWith(DOOR) ? newName(out.message) : out.message) || '没做成，请再试一次。'), {status: res.status, rejected: out.rejected});
+    throw Object.assign(new Error((path.startsWith(DOOR) ? newName(out.message) : out.message) || '没做成，请再试一次。'), {status: res.status, code: out.error, rejected: out.rejected});
   }
   return out;
 }
@@ -170,39 +176,61 @@ const foldsOf = list => BUCKETS.slice(1).filter(b => b[0] !== 'expired' || list.
 
 // ---------- an account sign-in (Claude, Codex): how much of each window is used, from the Mac's account_usage ----------
 // A sign-in that has ended is not a dead key: signing in again brings it back. An older Mac sends none of this and nothing shows.
-const usageOf = x => x.account_usage && Array.isArray(x.account_usage.windows) ? x.account_usage : null;
-function signedOut(x) { const u = usageOf(x); return !!u && u.state === 'expired'; }
-const usedText = w => w.reset_passed || !known(w.used) ? '已重置' : '已用 ' + measure('%', w.used);
+// Treat a reset crossed while the page is open just like a server-side reset.
+// Never change the source rows: previous reads still belong in the history.
+function usageOf(x) {
+  const raw = x.account_usage;
+  if (!raw || !Array.isArray(raw.windows)) return null;
+  const now = Date.now(), checked = Date.parse(raw.last_success_at);
+  const old = raw.stale || raw.state !== 'ok' || missedAsk(raw) ||
+    (!!raw.last_success_at && (!Number.isFinite(checked) || now - checked >= 86400000 || checked > now + 60000));
+  const windows = raw.windows.map(w => {
+    if (w.reset_passed || Date.parse(w.resets_at) <= now) return {...w, reset_passed: true, used: null, remaining: null, resets_at: null};
+    if (!known(w.used) || w.used < 0 || w.used > 100) return {...w, used: null, remaining: null};
+    return w;
+  });
+  return {...raw, stale: !!old, windows};
+}
+function signedOut(x) { return x.account_usage?.state === 'expired'; }
+const usagePercent = n => n > 0 && n < .1 ? '<0.1%' : n > 99.9 && n < 100 ? '>99.9%' : measure('%', n);
+const windowText = w => w.reset_passed ? '待更新' : known(w.used) ? usagePercent(w.used) : '暂无读数';
+const usedText = w => known(w.used) ? '已用 ' + usagePercent(w.used) : windowText(w);
 const nearlyUsed = w => known(w.used) && w.used >= 90;
 // One model's own window does not speak for the account; the one that runs out first does.
 const mainWindows = u => { const own = u.windows.filter(w => !w.model); return own.length ? own : u.windows; };
 const fullest = u => mainWindows(u).filter(w => known(w.used)).sort((a, b) => b.used - a.used)[0] || null;
-const spentWindow = u => u.windows.filter(w => !w.model && known(w.used) && w.used >= 100).sort((a, b) => String(b.resets_at || '').localeCompare(String(a.resets_at || '')))[0] || null;
+const spentWindow = u => u.stale ? null : u.windows.filter(w => !w.model && known(w.used) && w.used >= 100).sort((a, b) => String(b.resets_at || '').localeCompare(String(a.resets_at || '')))[0] || null;
 // The last request did not get through; what figures there are come from the one before it. A sign-in that may not ask, or was not asked yet, is neither.
 const missedAsk = u => u.state !== 'expired' && !['', 'ok', 'no_scope'].includes(u.cause || '');
 function usageState(x) {
   const u = usageOf(x), full_ = spentWindow(u), seen = u.windows.length && u.last_success_at;
-  return signedOut(x) ? {dot: 'expired', say: u.word} : missedAsk(u) || u.stale ? {dot: u.state === 'ok' ? 'good' : 'untested', say: '刚才没查成' + (seen ? '，' + when(u.last_success_at).replace('今天 ', '') + ' 的数' : '')}
-    : full_ ? {dot: 'arrears', say: full_.name + '用完了' + (full_.resets_at ? '，' + whenNext(full_.resets_at).replace('今天 ', '') + ' 恢复' : '')} : {dot: u.state === 'ok' ? 'good' : 'untested', say: u.word};
+  if (signedOut(x)) return {dot: 'expired', say: u.word};
+  if (u.stale) {
+    const reason = u.cause === 'no_scope' ? '无用量权限' : missedAsk(u) ? '本次未查到' : u.windows.length ? '用量待更新' : u.word;
+    return {dot: 'untested', say: reason + (seen && when(u.last_success_at) ? '，上次 ' + when(u.last_success_at) : '')};
+  }
+  if (full_) return {dot: 'arrears', say: full_.name + '用完了' + (full_.resets_at ? '，' + whenNext(full_.resets_at).replace('今天 ', '') + ' 重置' : '')};
+  if (u.windows.length && !fullest(u)) return {dot: 'untested', say: u.windows.some(w => w.reset_passed) ? '已重置，待更新' : '暂无读数'};
+  return {dot: 'good', say: u.word};
 }
 // In a row there is less room: which window ran out is beside it already, and when all is well the next reset is worth the space.
 function usageShort(x) {
   const u = usageOf(x), s = usageState(x), next = mainWindows(u).filter(w => known(w.used) && w.resets_at).sort((a, b) => Date.parse(a.resets_at) - Date.parse(b.resets_at))[0];
   const at = w => { const [day, hm] = whenNext(w.resets_at).split(' '); return day === '今天' ? hm : day === '明天' ? day + ' ' + hm : day; };
-  return s.say === u.word && u.state === 'ok' && next ? s.say + '，' + (mainWindows(u).length > 1 ? next.name + ' ' : '') + at(next) + ' 重置' : s.dot === 'arrears' ? '用完了' + (spentWindow(u).resets_at ? '，' + at(spentWindow(u)) + ' 恢复' : '') : s.say;
+  return !u.stale && s.say === u.word && u.state === 'ok' && next ? s.say + '，' + (mainWindows(u).length > 1 ? next.name + ' ' : '') + at(next) + ' 重置' : s.dot === 'arrears' ? spentWindow(u).name + '用完了' + (spentWindow(u).resets_at ? '，' + at(spentWindow(u)) + ' 重置' : '') : s.say;
 }
 // At the right of a row, in the place of a balance: the only window as any other figure, two or more one under the other.
 function usageSide(x) {
   const u = usageOf(x), list = mainWindows(u), [w] = list;
   if (!w || signedOut(x)) return null;
-  if (list.length === 1) return {text: known(w.used) ? measure('%', w.used) : '已重置', small: w.name + (known(w.used) ? '已用' : ''), low: !u.stale && nearlyUsed(w), faint: u.stale || !known(w.used)};
-  return {uses: list.map(w => h('span', {class: !u.stale && nearlyUsed(w) ? 'low' : ''}, w.name, known(w.used) ? [h('i', {}, '已用 '), h('b', {}, measure('%', w.used))] : h('i', {}, '已重置'))), faint: u.stale};
+  if (list.length === 1) return {text: windowText(w), small: (u.stale && known(w.used) ? '上次 ' : '') + w.name + (known(w.used) ? ' 已用' : ''), low: !u.stale && nearlyUsed(w), faint: u.stale || !known(w.used)};
+  return {uses: list.map(w => h('span', {class: !u.stale && nearlyUsed(w) ? 'low' : ''}, w.name, known(w.used) ? [h('i', {}, u.stale ? ' · 上次 ' : ' · 已用 '), h('b', {}, usagePercent(w.used))] : h('i', {}, windowText(w)))), faint: u.stale};
 }
-const whyMissed = u => ((/刚才没查成：(.+)，数字是/.exec(u.reason) || [])[1] || (u.state === 'ok' ? '' : u.reason)).replace(/，稍后自动再查.*/, '');
+const whyMissed = u => ((/刚才没查成：(.+)，数字是/.exec(u.reason) || [])[1] || (u.state === 'ok' ? '' : u.reason) || '').replace(/，稍后自动再查.*/, '');
 // Under the heading of its own page: how it stands, and why, in the Mac's words.
 function usageSaid(x) {
   const u = usageOf(x), s = usageState(x);
-  const why = signedOut(x) ? u.reason.replace(/^登录过期了，/, '') : missedAsk(u) ? [whyMissed(u), u.checked_at ? when(u.checked_at) + '问的' : '', '稍后自动再查'].filter(Boolean).join('，') : u.state === 'ok' ? u.windows.length ? '登录有效' : u.reason : u.reason;
+  const why = signedOut(x) ? (u.reason || '').replace(/^登录过期了，/, '') : missedAsk(u) ? [whyMissed(u), u.checked_at ? when(u.checked_at) + '问的' : '', '稍后自动再查'].filter(Boolean).join('，') : u.stale && u.windows.length && u.cause !== 'no_scope' ? '上次读数仅供参考' : u.state === 'ok' ? u.windows.length ? '登录有效' : u.reason : u.reason;
   return [h('p', {class: 'say'}, h('i', {class: 'dot s-' + s.dot}), s.say), why && why !== s.say ? h('p', {class: 'said'}, why) : null];
 }
 const usageBig = x => { const u = usageOf(x), w = fullest(u); return w ? h('p', {class: 'big-word small'}, (u.stale ? /^\d/.test(w.name) ? '上次 ' : '上次' : '') + w.name + usedText(w)) : null; };
@@ -210,13 +238,13 @@ function usagePart(x, aside, run, ...more) {
   const u = usageOf(x), s = usageState(x), ends = u.login_ends_at && !signedOut(x) ? stampOf(u.login_ends_at) : null, cells = [cellOf('档位', u.plan), ends ? cellOf('登录到期', dateText(ends) + '，' + inDays(dayOf(ends) - today())) : null, ...more].filter(Boolean);
   if (!u.windows.length && !cells.length) return null;
   const line = w => {
-    const has = known(w.used), out = has && w.used >= 100, bar = has ? h('i', {class: u.stale ? '' : out || nearlyUsed(w) ? 'low' : ''}) : null;
+    const has = known(w.used), out = !u.stale && has && w.used >= 100, bar = has ? h('i', {class: u.stale ? '' : out || nearlyUsed(w) ? 'low' : ''}) : null;
     if (bar) bar.style.width = Math.max(w.used > 0 ? 2 : 0, Math.min(100, w.used)) + '%';
     return h('div', {class: 'limit' + (!u.stale && nearlyUsed(w) ? ' tight' : '')}, h('div', {class: 'limit-line'}, h('span', {class: 'limit-name'}, w.name), out ? h('em', {}, '用完了') : null, h('b', {class: has && !u.stale ? '' : 'faint'}, (u.stale && has ? '上次' : '') + usedText(w))),
-      bar ? h('span', {class: 'track'}, bar) : null, h('small', {}, [has ? w.resets_at ? whenNext(w.resets_at) + ' 重置' : w.used ? '' : '还没开始用' : '到点重新算了，等下次查', w.model ? '只管这个型号' : ''].filter(Boolean).join('，')));
+      bar ? h('span', {class: 'track'}, bar) : null, h('small', {}, [has ? u.stale ? '' : w.resets_at ? whenNext(w.resets_at) + ' 重置' : w.used ? '' : '还没开始用' : w.reset_passed ? '已到重置时间，等待新读数' : '未返回百分比', w.model ? '只管这个型号' : ''].filter(Boolean).join('，')));
   };
   return h('section', {class: 'part usage'}, secHead(u.windows.length ? '用了多少' : '账号', aside, run), u.windows.map(line), cells,
-    u.windows.length && u.last_success_at ? h('p', {class: 'foot'}, u.stale ? '刚才没查成，这是' + when(u.last_success_at) + ' 查到的数。' : '官方查的，' + when(u.last_success_at) + '。') : null);
+    u.windows.length && u.last_success_at ? h('p', {class: 'foot'}, u.stale ? '上次成功查询：' + when(u.last_success_at) + '。旧数据不代表当前额度。' : '官方查的，' + when(u.last_success_at) + '。') : null);
 }
 // Only the renewal half of a sign-in was kept, or it was filed with somebody else's address: the Mac says why nothing can be asked.
 const barred = x => !usageOf(x) && x.check && x.check.state === 'manual' && /登录令牌|续期用的令牌/.test(x.check.reason || '') ? {word: x.view.word, why: x.view.why} : null;
@@ -1094,7 +1122,7 @@ const phrases = text => (text.match(/[^，：；]+[，：；]?/g) || []).map(par
 function hero(list) {
   const sums = moneyTotals().official;
   const units = UNITS.filter(u => u in sums), good = goodKeys();
-  if (!units.length) return h('section', {class: wide.matches ? 'top' : 'top calm'}, h('div', {class: 'top-in'}, h('div', {}, h('p', {class: 'big-word'}, good ? good + ' 把 AI 钥匙能用' : '暂无可用的 AI 钥匙'), h('p', {class: 'said'}, '官方都没有给出余额'))));
+  if (!units.length) return h('section', {class: wide.matches ? 'top' : 'top calm'}, h('div', {class: 'top-in'}, h('div', {}, h('p', {class: 'big-word'}, good ? good + ' 把 AI 钥匙能用' : '暂无可用的 AI 钥匙'), h('p', {class: 'said'}, '暂无可确认的余额'))));
   const pic = !asked ? {} : runway(list) || holdings(list), said = todaySaid(spenders(list), sums);
   return h('section', {class: 'top'}, h('div', {class: 'top-in'},
     h('div', {class: 'sums runs' + (units.length === 1 ? ' alone' : '')}, units.map(u => moneyCard(u, sums[u], list, pic))),
@@ -1294,7 +1322,7 @@ function quickKeys() {
       const open = () => list.length === 1 ? openEntry(x.id) : openPlat({key, name});
       return h('div', {class: 'line vendor-line', 'data-plat': key},
         h('button', {class: 'line-open', onclick: open}, otherMark(x),
-          h('span', {class: 'line-text'}, h('b', {}, name), desc ? h('small', {}, desc) : null, (x.check || {}).state === 'ok' && !trouble(x) ? h('small', {}, x.service === 'shodan' && quotaOfPlan(x) && !quotaOfPlan(x).old ? counterText(x,quotaOfPlan(x)) : '能用') : otherStatus(x, true)),
+          h('span', {class: 'line-text'}, h('b', {}, name), desc ? h('small', {}, desc) : null, (x.check || {}).state === 'ok' && !trouble(x) ? h('small', {}, quotaOfPlan(x)?.separate ? (quotaOfPlan(x).old ? '旧数据 · ' : '') + counterText(x,quotaOfPlan(x)) : '能用') : otherStatus(x, true)),
           list.length > 1 ? h('span', {class: 'line-value'}, h('small', {}, '全部 ' + list.length + unitOf(x))) : null),
         can ? h('button', {class: 'copy', 'aria-label': copyName(x) + '：' + name + ' ' + desc, title: copyName(x) + ' ' + desc,
           onclick: e => copySecret(x, e.currentTarget)}, glyph('copy')) : null);
@@ -1330,7 +1358,7 @@ function home() {
         own.length || other.length ? h('section', {class: 'part usable'}, own.length ? secHead((carded.size ? '还有 ' : '') + left + ' 把能用', '点一下就复制') : null, h('div', {class: 'shelf'}, own.map(v => vendorLine(v, v === lone))),
           other.length ? h('div', {class: 'relays'}, other.map(v => vendorLine(v))) : null) : null, notices()),
       h('div', {class: 'front-col'}, right ? shortcuts : null, clientPart(), spendPart(held), wholePart(), typeof othersPart === 'function' ? othersPart() : null)),
-    data.summary.latest ? h('p', {class: 'front-foot'}, when(data.summary.latest) + ' 查过') : null);
+    data.summary.latest ? h('p', {class: 'front-foot'}, '最近一次条目检查：' + when(data.summary.latest)) : null);
   front.style.setProperty('--late', arrived - Date.now() + 'ms');
   return [front];
 }
@@ -1628,13 +1656,25 @@ const inUnit = (n, unit) => UNITS.includes(unit) ? amountText(unit, n) : (Math.r
 const counterName = (x, unit) => x.service === 'shodan' && unit === '次' ? '查询积分' : ({次: '次数', 条: '条数'}[unit] || unit);
 const counterText = (x, q) => [ [q.unit, q.left], ...beside_(x) ].map(([k,n]) => counterName(x,k) + ' ' + n.toLocaleString('en-US')).join(' · ');
 function quotaOfPlan(x) {
-  const m = plan(x), left = known(m.remaining) ? m.remaining : known(m.total) && known(m.used) ? Math.max(0, m.total - m.used) : null, reset = stampOf(m.resets_at);
+  const m = plan(x), u = usageOf(x);
+  // Login windows override any cached membership summary. Model caps are not account caps.
+  if (u) {
+    const w = !u.stale && fullest(u);
+    if (!w || w.model) return null;
+    const left = Math.round((100 - w.used) * 100) / 100;
+    return {left, total: 100, unit: '%', part: left / 100, reset: stampOf(w.resets_at), old: false,
+      separate: false, out: w.used >= 100, low: nearlyUsed(w)};
+  }
+  const left = known(m.remaining) ? m.remaining : known(m.total) && known(m.used) ? Math.max(0, m.total - m.used) : null, reset = stampOf(m.resets_at);
   if (left === null) return null;
-  const part = known(m.total) && m.total > 0 ? Math.min(1, left / m.total) : null, old = reset !== null && reset * 1000 <= Date.now();
-  const separate = x.service === 'shodan' || (left === 0 && beside_(x).some(([,n]) => n > 0));
+  const part = known(m.total) && m.total > 0 ? Math.min(1, left / m.total) : null;
+  const source = m.sources?.remaining || m.sources?.used || m.source;
+  const failed = source === 'official' && x.check && (x.check.state === 'bad' || x.check.cause === 'quota_daily' || stopped(x));
+  const old = !!failed || (reset !== null && reset * 1000 <= Date.now());
+  const separate = x.service === 'shodan' || beside_(x).length > 0;
   return {left, total: known(m.total) ? m.total : null, unit: m.unit || '', part, reset, old, separate, out: !separate && !old && left === 0, low: !separate && !old && !speedOnly(x) && (left === 0 || (part !== null && part <= .1))};
 }
-const quotaSay = q => q.old ? '已经过了重新算的日子，这个数是旧的' : (q.out ? '用完了' : q.part === null ? '还剩 ' + inUnit(q.left, q.unit) : q.low ? '快用完了，只剩 ' + Math.max(1, Math.round(q.part * 100)) + '%' : '还剩 ' + Math.round(q.part * 100) + '%' + (q.part > .3 ? '，够用' : '')) + (q.reset !== null ? '，' + inDays(dayOf(q.reset) - today()) + '重新算' : '');
+const quotaSay = q => q.old ? '这是上次的记录，当前额度待确认' : (q.out ? '用完了' : q.part === null ? '还剩 ' + inUnit(q.left, q.unit) : q.low ? '快用完了，只剩 ' + Math.max(1, Math.round(q.part * 100)) + '%' : '还剩 ' + Math.round(q.part * 100) + '%' + (q.part > .3 ? '，够用' : '')) + (q.reset !== null ? '，' + inDays(dayOf(q.reset) - today()) + '重新算' : '');
 // What is wrong or coming, the worst first; null when there is nothing to say.
 function trouble(x) {
   const d = dueOf(x), q = quotaOfPlan(x), c = x.check || {};
@@ -1711,6 +1751,13 @@ const aiSay = (list, unit) => { const n = list.filter(x => aiOf(x) === 'off').le
 function useOf(x) {
   const t = trouble(x), q = quotaOfPlan(x);
   if (t && t.group === 'over') return 4;
+  const loginUsage = usageOf(x);
+  if (loginUsage) {
+    if (signedOut(x)) return 4;
+    if (!q) return 3;
+    if (q.out) return 4;
+    return pressing(x) ? 2 : 1;
+  }
   if (isAi(x)) {
     const s = stand(x), left = (quotaOf(x) || {}).spendable;
     if (s === 'good') return low(x) ? 2 : official(x) > 0 ? 0 : 1;
@@ -1876,8 +1923,8 @@ function planPart(x) {
   if (usageOf(x)) return usagePart(x, '改一下', () => planSheet(x), cellOf('到期', d ? dateText(d) + (d * 1000 <= Date.now() ? '，已经过了' : '，' + inDays(dayOf(d) - today())) : ''), cellOf('自动续费', m.auto_renew === true ? renew ? dateText(renew) + ' 扣' : '会自动扣' : m.auto_renew === false ? '不会，到期就停' : ''), cellOf('每期', priceText(m) ? priceText(m) + (every(m.period) ? '，' + every(m.period) : '') : ''));
   const speed = speedOnly(x), cannot = x.check && (x.check.state === 'manual' || unsure(x) && x.kind === 'platform');
   return h('section', {class: 'part plan'}, secHead(x.kind === 'membership' ? '会员和额度' : speed ? '能调多快' : '等级和额度', '改一下', () => planSheet(x)),
-    q ? h('div', {class: 'limit' + (q.low ? ' tight' : '')}, h('div', {class: 'limit-line'}, h('span', {}, speed ? '这个小时还能调' : q.separate ? counterName(x,q.unit) + '剩余' : '还剩'), h('b', {}, q.separate ? q.left.toLocaleString('en-US') : q.total !== null && q.unit !== '%' ? (UNITS.includes(q.unit) ? inUnit(q.left, q.unit) : q.left.toLocaleString('en-US')) + ' / ' + inUnit(q.total, q.unit) : inUnit(q.left, q.unit))),
-      bar ? h('div', {class: 'track'}, bar) : null, speed ? h('small', {}, '这是官方限的速度，不是花钱买的额度。') : (q.separate && !q.old) || (q.part === null && q.reset === null && !q.out) ? null : h('small', {}, quotaSay(q) + '。')) : null,
+    q ? h('div', {class: 'limit' + (q.low ? ' tight' : '')}, h('div', {class: 'limit-line'}, h('span', {}, q.old ? (q.separate ? counterName(x,q.unit) : '') + '上次剩余' : speed ? '这个小时还能调' : q.separate ? counterName(x,q.unit) + '剩余' : '还剩'), h('b', {}, q.separate ? q.left.toLocaleString('en-US') : q.total !== null && q.unit !== '%' ? (UNITS.includes(q.unit) ? inUnit(q.left, q.unit) : q.left.toLocaleString('en-US')) + ' / ' + inUnit(q.total, q.unit) : inUnit(q.left, q.unit))),
+      bar ? h('div', {class: 'track'}, bar) : null, q.old ? h('small', {}, quotaSay(q) + '。') : speed ? h('small', {}, '这是官方限的速度，不是花钱买的额度。') : q.separate || (q.part === null && q.reset === null && !q.out) ? null : h('small', {}, quotaSay(q) + '。')) : null,
 beside_(x).length ? h('p', {class: 'foot'}, '另外几种余额，各算各的：') : null, beside_(x).map(([unit, n]) => cellOf(counterName(x,unit), n.toLocaleString('en-US') + ({次: ' 次', 条: ' 条'}[unit] || ''))),
     /^角色：/.test(m.tier || '') ? cellOf('角色', m.tier.slice(3), by('tier')) : cellOf('等级', m.tier ? tierWord(m.tier) : '', by('tier')), !q || q.reset === null || speed ? null : cellOf('额度重新算', dateText(q.reset), by('resets_at')), cellOf(m.auto_renew === true && renew === null ? '到期并续费' : '到期', d ? dateText(d) + (d * 1000 <= Date.now() ? '，已经过了' : '，' + inDays(dayOf(d) - today())) : '', by('expires_at')),
     cellOf('自动续费', m.auto_renew === true ? renew ? dateText(renew) + ' 扣' : '会自动扣' : m.auto_renew === false ? '不会，到期就停' : '', by('auto_renew')), cellOf('每期', priceText(m) ? priceText(m) + (every(m.period) ? '，' + every(m.period) : '') : '', by('price')),
@@ -1965,7 +2012,7 @@ function otherDetail(x, holder, eye) {
   const add = gap.length ? h('button', {class: 'line act gap', onclick: () => jotSheet(x)}, h('span', {class: 'line-text'}, facts.length ? h('small', {}, '还没记：' + gap.join('、')) : [h('b', {}, '还没记它是干什么的'), h('small', {}, '用处、' + gap.filter(g => g !== '用处').join('、') + '，都可以补上')]), h('span', {class: 'go'}, '补上'), glyph('next')) : null;
   const scopes = x.scopes || [], logs = toldSo(x).view.history, smooth = logs.length > 1 && logs.every(e => e.ok === true), open = !!scrolls['hist:' + x.id];
   const planned = u || m.source !== 'unavailable' || stopped(x) || k.plan && (c.state === 'manual' || unsure(x)) || x.kind === 'membership';
-  return [pageTop(title(x), [u ? usageBig(x) : showQuota ? h('p', {class: 'big-word small'}, q.separate ? (q.old ? '旧数据 · ' : '') + counterText(x,q) : '还剩 ' + inUnit(q.left, q.unit)) : x.kind === 'membership' && m.tier ? h('p', {class: 'big-word small'}, m.tier) : null,
+  return [pageTop(title(x), [u ? usageBig(x) : showQuota ? h('p', {class: 'big-word small'}, (q.old ? '旧数据 · ' : '') + (q.separate ? counterText(x,q) : (q.old ? '上次剩余 ' : '还剩 ') + inUnit(q.left, q.unit))) : x.kind === 'membership' && m.tier ? h('p', {class: 'big-word small'}, m.tier) : null,
       sub ? h('p', {class: 'said'}, sub) : null,
       u ? usageSaid(x) : no ? [h('p', {class: 'say'}, h('i', {class: 'dot s-untested'}), no.word), h('p', {class: 'said'}, no.why)] : state ? h('p', {class: 'say'}, h('i', {class: 'dot s-' + (t ? t.dot : c.state === 'ok' || d && !unsure(x) ? 'good' : 'untested')}), state) : null, !u && !no && reason ? h('p', {class: 'said'}, reason) : null,
       c.paused && refused(x) ? h('p', {class: 'said'}, '没通过就停掉自动查。换好新的再查一次，通过了会恢复。') : null,
@@ -2271,6 +2318,7 @@ function renderBody() {
   const top = frame.scroll.scrollTop;
   const page = pushed && pushed.gate ? gatePage() : pushed && pushed.mine ? ownersPage() : pushed || tab === 'all' ? listing() : tab === 'home' ? home() : tab === 'report' ? reportPage() : settingsPage();
   frame.body.replaceChildren(...[page].flat(Infinity).filter(Boolean));
+  if (tab === 'home' && !pushed && entries().length) frame.body.querySelector('.front > .top')?.append(overviewStrip());
   frame.scroll.scrollTop = top;
   const f = found();
   const cut = stale ? [h('div', {class: 'banner', role: 'status'}, icon('offline'), h('span', {}, stale), h('button', {class: 'text', onclick: () => load()}, '重试'))] : [];
@@ -2556,16 +2604,38 @@ function filterSheet() {
 
 // ---------- loading ----------
 
+// Reading the local overview is not a paid probe or a provider quota check.
+let overviewAt = '', overviewSequence = 0;
+function overviewStrip() {
+  const label = stale ? '上次同步 ' : 'Mac 同步 · ';
+  const button = h('button', {class: 'text', 'aria-label': '同步概览，不发起平台测试', onclick: async () => {
+    button.disabled = true;
+    button.textContent = '同步中…';
+    try { await load(true); }
+    finally { button.disabled = false; button.textContent = '同步概览'; }
+  }}, '同步概览');
+  const strip = h('div', {class: 'overview-sync', title: '只读取 Mac 上的概览，各平台查询时间见详情'},
+    h('small', {}, label + (when(overviewAt) || '待确认')), button);
+  Object.assign(strip.style, {display:'flex', alignItems:'center', justifyContent:'space-between', gap:'8px', fontSize:'14px'});
+  button.style.color = 'var(--acc)';
+  return strip;
+}
 async function load(quiet) {
+  const request = ++overviewSequence;
   try {
-    data = await call('/api/overview');
+    const next = await call('/api/overview');
+    if (request !== overviewSequence) return;
+    data = next;
+    overviewAt = new Date().toISOString();
     if (pushed && pushed.usage) refreshUsage(pushed);
     settleShared();
     stale = '';
     loadInsights(); loadGate();
   } catch (e) {
+    if (request !== overviewSequence) return;
     if (!data) { if (!document.querySelector('.login')) showOffline(e); return; }
-    if (e.offline) stale = '连不上家里的 Mac（看看 Loon 开着没有）。下面是刚才读到的内容。';
+    const reason = e.offline ? '无法连接 Mac，请检查内网或 Tailscale。' : e.status === 403 ? (e.code === 'invalid_origin' ? '页面来源不符，请从原入口重新打开。' : e.code === 'invalid_host' ? '访问地址不符，请核对内网网址。' : '当前设备没有查看权限，请核对配对状态。') : e.status ? '概览同步失败（' + e.status + '）。' : e.message;
+    stale = reason + ' 当前显示上次同步的内容。';
     if (!quiet) toast(e.message, 'bad');
     if (frame) renderBody();
     return;
@@ -4162,7 +4232,7 @@ async function login(code) {
 }
 
 const LOGIN_STEPS = ['走到家里那台 Mac 前，打开桌面上的“钥匙库”。', '点“设置”，再点“给手机扫码登录”。', '用手机相机扫屏幕上的二维码；或者把那 8 个数字填到下面。'];
-const OFFLINE_STEPS = ['打开手机上的 Loon（用 Tailscale 的就打开 Tailscale），把开关打开。', '回到这里点“重试”。', '还不行：看看家里那台 Mac 是不是开着机、连着网。'];
+const OFFLINE_STEPS = ['确认 Mac 已开机并且钥匙库服务正在运行。', '手机请先连接内网、Tailscale 或已配置的 Loon。', '确认地址无误后，回到这里点“重试”。'];
 const steps = list => h('ol', {class: 'steps'}, list.map(t => h('li', {}, t)));
 
 function openHelp() {
@@ -4176,6 +4246,7 @@ function openHelp() {
 const outside = (cls, top, kids) => app.replaceChildren(h('div', {class: 'outside ' + cls}, h('section', {class: 'top page-top' + (cls === 'cut' ? ' short' : '')}, h('div', {class: 'top-in'}, top)), h('div', {class: 'page-in'}, kids)));
 
 function showLogin(message) {
+  ++overviewSequence; overviewAt = '';
   clearTimeout(pollTimer);
   frame = null;
   // Signing in again starts at the beginning.
@@ -4358,7 +4429,7 @@ document.addEventListener('visibilitychange', () => {
   } else if (data) load(true);
 });
 window.addEventListener('online', () => { if (data) load(true); else start(); });
-window.addEventListener('offline', () => { if (data) { stale = '网络断了，下面是刚才读到的内容。'; if (frame) renderBody(); } });
+window.addEventListener('offline', () => { if (data) { stale = '网络已断开，当前显示上次同步的内容。'; if (frame) renderBody(); } });
 wide.addEventListener('change', () => { if (data) { closeDetail(); render(); } });
 window.addEventListener('hashchange', () => { if (location.hash.includes('code=')) start(); });
 start();

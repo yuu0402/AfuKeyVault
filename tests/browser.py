@@ -1,0 +1,192 @@
+#!/usr/bin/env python3
+"""Offline browser regression: only synthetic public views; no real API, storage or clipboard."""
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+import sys, subprocess
+here = Path(__file__).resolve().parent
+web = here.parent / "web"
+script = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else web/'app.js'
+subprocess.run(['node','--check',str(script)],check=True)
+def item(i, kind, service='other', state='manual', label=None, **extra):
+    view = dict(state=state, word=state, balance=dict(text='', state='unknown'), why='', history=[], rank=1,
+                vendor='Anthropic' if kind=='api_key' else service, copy=False, flagship=False)
+    check = dict(state={'good':'ok','dead':'bad'}.get(state,state), reason='')
+    return dict(id=i, kind=kind, service=service, label=label or i, base_url='', check=check, view=view,
+                tags=[], fields={}, models=[], username='', note='', masked_key='', **extra)
+def login(i, kind, name, expired=False):
+    u = dict(name=name, vendor=name.lower(), plan='Plus' if expired else 'Pro',
+             state='expired' if expired else 'ok', word='登录过期' if expired else '能用', reason='模拟数据',
+             windows=[] if expired else [dict(name='5 小时',used=23,remaining=77,model=''),dict(name='本周',used=0,remaining=100,model='')])
+    return item(i,kind,state='dead' if expired else 'good',account_usage=u)
+def snapshot(items):
+    groups, counts = {}, dict(good=0)
+    for x in items:
+        v=x['view']
+        g=groups.setdefault(v['vendor'],dict(name=v['vendor'],money={},counts=dict(good=0),total=0))
+        g['total']+=1
+        if x['kind']=='api_key':
+            for counter in (g['counts'],counts):
+                counter[v['state']]=counter.get(v['state'],0)+1
+    return dict(items=items,summary=dict(total=len(items),ai_total=sum(counts.values()),counts=counts,vendors=list(groups.values())))
+accounts = [login('work','other','Codex'),login('old','api_key','Claude',True),
+            item('cli','token',label='Gemini CLI 登录'),item('custom','other'),login('second','api_key','Claude')]
+accounts[3]['tags']=['AI账号:Example']
+key=item('key','api_key',state='good',label='Claude API Key')
+others=[item('gh0','token','github','dead'),item('gh1','token','github','good',label='工作库'),
+        item('fo','platform','fofa',sensitive=True),item('no','platform','shodan','dead'),
+        item('lab','token','gitlab','good'),item('cf','token','cloudflare','good'),item('note','note',label='Claude 登录笔记')]
+mixed=accounts+[key]+others
+with sync_playwright() as pw:
+    b=pw.chromium.launch(channel='chrome',headless=True,args=['--disable-background-networking'])
+    for width in [390,1280,320]:
+        page=b.new_page(viewport={'width':width,'height':900},service_workers='block')
+        page.set_default_timeout(3500)
+        errors=[]; unexpected=[]
+        page.on('pageerror',lambda e: errors.append(str(e)+' '+str(e.stack)))
+        def reply(r):
+            req=r.request
+            path=req.url.removeprefix('https://fixture.invalid')
+            files={'/':web/'index.html','/app.js':script,'/style.css':web/'style.css'}
+            if req.method!='GET': unexpected.append((path,req.method));return r.abort()
+            if path in files: return r.fulfill(path=files[path])
+            if path=='/api/overview': return r.fulfill(json=snap)
+            if path not in ['/v5/gateway/status','/v5/insights','/favicon.ico','/manifest.webmanifest','/icon-180.png','/icon-512.png']: unexpected.append(path)
+            return r.fulfill(status=404,json={})
+        page.route('**/*',reply)
+        def load(items,legacy=False):
+            global snap
+            snap=snapshot(items)
+            if legacy: del snap['summary']['ai_total']
+            page.goto('https://fixture.invalid/')
+            page.wait_for_load_state('networkidle')
+            assert not errors,errors
+            assert not unexpected,unexpected
+        loc=page.locator
+        js=page.evaluate
+        def check():
+            assert not errors,errors
+            assert not unexpected,unexpected
+        sh=item('sh','platform','shodan','good', membership=dict(remaining=0,unit='次',balances={'次':0,'扫描积分':3,'解锁次数':2}))
+        cli=item('cli','token',label='Gemini CLI 登录',activity_usage=dict(source='Gemini CLI',period='上次会话',at='2021-03-04T02:23:00Z',requests=0,tokens=456))
+        gem=item('gem','api_key',state='good',provider='gemini')
+        load([sh,cli,gem])
+        checks=js("""() => {
+          const f=otherFields('token',null,{service:'cloudflare_global'});
+          const mail=f.view.querySelector('[aria-label="Cloudflare 注册邮箱"]');
+          const key=f.view.querySelector('[aria-label="Global API Key"]');
+          key.value='a'.repeat(37);
+          const missing=!!f.read().wrong;
+          mail.value='test@example.invalid';
+          const ok=f.read().body;
+          const cf=otherFields('token',null,{service:'cloudflare'});
+          cf.secret.value='cfat_'+'Z'.repeat(44);
+          const needs=!!cf.read().wrong;
+          cf.view.querySelector('[aria-label="账户 ID"]').value='b'.repeat(32);
+          const result=cf.read().body;
+          const gh=otherFields('token',null,{service:'github'});
+          gh.secret.value='github_pat_'+'X'.repeat(24);
+          const tok=gh.read().body;
+          const locked=guardPart({kind:'token',service:'cloudflare_global',ai_allowed:false,ai_source:'unavailable'});
+          const gate=guardPart({kind:'token',service:'github',ai_allowed:false,ai_source:'default'});
+          return [missing,ok.service==='cloudflare_global',ok.username===mail.value,!ok.account,needs,result.account.length===32,tok.service==='github',!locked.querySelector('button'),gate.querySelector('button').getAttribute('aria-checked')==='false',providerEnv(tok).includes('GH_TOKEN')];
+        }""")
+        assert all(checks),checks
+        print('PASS',width,'px: GitHub / Cloudflare token / Global Key, owner gate and required fields')
+        assert js("() => { data.client_activity=[{source:'Codex',requests:332,input:52005610,output:104563,at:new Date().toISOString()}];const el=clientPart();document.querySelector('.front-col').append(el);return el.textContent.includes('52,005,610') && el.scrollWidth<=el.clientWidth+1 }")
+        assert js("!trouble(byId('sh')) && !spent(byId('sh')) && !quotaOfPlan(byId('sh')).low")
+        assert js("quotaOfPlan({membership:{remaining:0,total:100}}).out && !quotaOfPlan({service:'shodan',membership:{remaining:0}}).out")
+        assert js("!trouble({kind:'platform',check:{state:'bad',cause:'other'}}) && !!trouble({kind:'platform',check:{state:'bad',cause:'rejected'}})")
+        assert js("meterPart(byId('gem')).textContent.includes('Key UID') && meterPart({...byId('gem'),usage_owner_required:true}).textContent.includes('所有者')")
+        assert js("meterPart({...byId('gem'),provider:'other',usage_paused:true}).textContent.includes('已关闭')")
+        assert js("!amount({...byId('gem'),activity_usage:byId('cli').activity_usage})")
+        z=loc('.front .quick-keys').inner_text()
+        assert '用完' not in z and all(x in z for x in ['查询积分 0','扫描积分 3','解锁次数 2']),z
+        info=loc('.front .signins').inner_text()
+        assert '0 次' in info and '上次会话' in info,info
+        loc('.signins [data-id="cli"] button').click()
+        text=js('sheet.textContent'); assert '456' in text and '旧数据' in text and 'Gemini CLI' in text,text
+        js('closeDetail()');check()
+        sh['check']['owner_required']=True
+        load([sh,cli,gem])
+        assert not js("checkable(byId('sh'))")
+        loc('.quick-keys [data-plat="platform:shodan"] .line-open').click()
+        text=js('sheet.textContent'); assert '所有者权限' in text and '去官方查一次' not in text and '扫描积分' in text and '用完' not in text,text
+        check()
+        print('PASS',width,'px Gemini, Shodan, owner, rejected vs unknown, separate counters')
+        load(mixed)
+        home=loc('.front')
+        assert home.count()==1, loc('body').inner_text()[:600]
+        info=home.locator('.signins').inner_text()
+        assert all(x in info for x in ['Codex','Claude','Gemini','Example','23%','0%','登录过期','Pro']),info
+        assert not loc('.signins .copy').count()
+        assert js('core().map(x=>x.id)')==['key'] and js('goodKeys()')==1
+        assert js('keyVendors().map(g=>[g.total,g.counts.good])')==[[1,1]]
+        assert js('otherEntries().length')==len(others)
+        assert js('entries().filter(x=>matches(x,{}, "Codex")).map(x=>x.id)')==['work']
+        assert js("entries().filter(x=>matches(x,{cat:'signin'},'')).length")==5
+        assert js("catOf(byId('note'))==='misc' && catOf(byId('key'))==='ai'")
+        assert js("data.items.map(x=>[x.id,x.kind,x.service])")==[[x['id'],x['kind'],x['service']] for x in mixed]
+        assert js("Array.from(document.querySelectorAll('.front .part')).every(el=>el.scrollWidth<=el.clientWidth+1)")
+        assert js("""() => {const a=document.querySelector('.signins').getBoundingClientRect(), b=document.querySelector('.quick-keys').getBoundingClientRect(); return a.bottom<=b.top+1 || b.left>=a.right}""")
+        assert loc('.quick-keys [data-plat]').count()==4
+        assert not loc('[data-plat="platform:shodan"] .copy').count()
+        loc('.quick-keys .more-toggle').click()
+        assert loc('.quick-keys [data-plat]').count()==5
+        assert not loc('[data-plat="platform:shodan"] .copy').count()
+        js("window.copies=[];copySecret=x=>window.copies.push(x.id);void 0")
+        for k in ['token:github','platform:fofa']:
+            loc('.quick-keys [data-plat="'+k+'"] .copy').click()
+        assert js("window.copies")==['gh1','fo']
+        loc('.signins [data-id="work"] button').click()
+        check()
+        assert js("openId==='work' && !sheet.hidden")
+        js('closeDetail()')
+        loc('.signins h2 button').click()
+        check()
+        assert loc('.signins .row').count()==5 and loc('.by-vendor').count()==0
+        loc('.signins [data-id="old"] button').click()
+        check()
+        assert js("selected==='old'")
+        js("closeDetail();go('home')")
+        loc('.quick-keys [data-plat="token:github"] .line-open').click()
+        check()
+        assert js("pushed.plat==='token:github'")
+        js("pop()")
+        loc('.quick-keys [data-plat="platform:fofa"] .line-open').click()
+        check()
+        assert js("openId==='fo'")
+        js("closeDetail();go('all')")
+        assert loc('.signins .row').count()==5
+        assert loc('.by-vendor [data-id="work"]').count()==0
+        js("go('report')")
+        check()
+        sample=[login('c'+str(n),'other','Codex') for n in range(4)] + [login('a'+str(n),'api_key','Claude',True) for n in range(5)]
+        load(sample+[key])
+        assert '5 个登录过期' in loc('.signins h2').inner_text()
+        assert 'Claude' in loc('.signins').inner_text() and 'Codex' in loc('.signins').inner_text()
+        assert js('core().length===1 && goodKeys()===1')
+        assert js('Math.min(...Array.from(document.querySelectorAll(".front .part")).map(x=>x.getBoundingClientRect().top)) < 230')
+        loc('.signins h2 button').click()
+        assert loc('.signins .row').count()==9
+        future=login('future','other','NewAI')
+        future['account_usage'].update(state='waiting',word='未测出',windows=[])
+        load([future,item('api','other',label='Gemini CLI API Key'),item('record','account',label='Cursor')])
+        assert 'NewAI' in loc('.signins').inner_text() and '未测出' in loc('.signins').inner_text()
+        assert js("catOf(byId('api'))==='misc' && catOf(byId('record'))==='signin'")
+        assert '%' not in loc('.signins').inner_text()
+        load(accounts)
+        assert loc('.front .signins').count()==1 and not loc('.front .whole-lot,.front .others').count()
+        load(others)
+        assert loc('.front .quick-keys').count()==1 and not loc('.front .signins').count()
+        load([others[-1]])
+        assert loc('.front .others').count()==1
+        load([key])
+        assert loc('.usable').count()==1 and not loc('.signins,.quick-keys').count()
+        load([key],True)
+        assert loc('.usable').count()==1
+        load([])
+        assert not loc('.front .signins,.front .quick-keys').count()
+        check()
+        print('PASS',width,'px: mixed, account-only, service-only, key-only, legacy, empty; details, groups, copy dispatch stub, report, search, counts')
+        page.close()
+    b.close()

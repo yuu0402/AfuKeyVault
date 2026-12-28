@@ -1,0 +1,3 @@
+# Preserve bytes checked by relay_bridge.TREE, including vendored licenses.
+/relay_engine/** -text
+*.png binary

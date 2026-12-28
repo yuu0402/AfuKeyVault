@@ -213,7 +213,8 @@ def credential_inventory(args):
     now = datetime.now(timezone.utc)
     groups = {}
     titles = dict(asset_types.TITLES, api_key='模型钥匙', account='模型账号')
-    for x in overview()['items']:
+    rows = overview()['items']
+    for x in rows:
         name = titles.get(x.get('kind'), '其他')
         counts = groups.setdefault(name, dict(总数=0, 已过期=0, 即将到期=0, 期限外=0, 日期未知=0))
         counts['总数'] += 1
@@ -223,7 +224,11 @@ def credential_inventory(args):
         except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
             bucket = '日期未知'
         counts[bucket] += 1
-    return {'天数': days, '按类型': groups}
+    counts = asset_types.quota_counts(rows, now)
+    return {'天数': days, '按类型': groups,
+            '模型钥匙额度快照': {'共': counts['total'], '有余量': counts['positive'], '读数为零': counts['zero'],
+                            '旧或待确认': counts['stale'], '未知': counts['unknown']},
+            '口径': '按钥匙统计近24小时已有读数，不按钱包加总；零读数不代表凭据失效。'}
 
 
 def run_check(args):
@@ -494,7 +499,7 @@ def tool(name, text, properties, required, run):
 
 TEXT, FLAG = {"type": "string"}, {"type": "boolean"}
 TOOLS = [
-    tool("credential_inventory", "按类型统计凭据与到期情况，不取原文、不查外站，不返回名称或地址。默认未来 30 天。",
+    tool("credential_inventory", "按类型统计凭据、到期情况和模型钥匙额度快照，不取原文、不查外站，不返回名称或地址。默认未来 30 天。",
          {"days": {"type": "integer", "minimum": 1, "maximum": 365}}, [], credential_inventory),
     tool("list_entries", "列出钥匙库里的条目：状态、原因、余额、用处、AI 能不能用、取用时的变量名。不含任何密钥原文。",
          {"query": dict(TEXT, description="按名称、厂商、地址搜"),

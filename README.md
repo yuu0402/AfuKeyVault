@@ -14,6 +14,36 @@
 
 只想用几个 DeepSeek 账号时，关闭网关的“官方能用的自动放进来”，逐一核对已选钥匙，拿掉不想使用的，客户端填写列表中的明确模型 ID 而非 auto。按可用钱包余额加权，不承诺逐次平分。无法区分账号且余额相同的钥匙可能合并计账。这是网关共享的选择，不是每个模型各自独立的白名单。
 
+## 加密快照与恢复演练（只限主机所有者）
+
+在应用源码目录以服务用户运行，不通过 HTTP、MCP 或 Bot 导出。先准备一个仅本人可读写的独立目录，路径须为绝对路径且无符号链接。macOS 示例：
+
+~~~sh
+umask 077
+dir=$(mktemp -d "$HOME/afu-drill.XXXXXXXX") || exit 1
+snap="$dir/copy.afu"
+sha=$(python3 -B vault_recovery.py snapshot "$snap") || exit 1
+printf 'SHA-256: %s\n' "$sha"
+python3 -B vault_recovery.py verify "$snap" "$sha" &&
+python3 -B vault_recovery.py restore "$snap" "$sha" "$dir/recovered"
+~~~
+
+Linux Docker：在 Compose 目录运行，快照位于 state 卷；使用独立新目录，不会覆盖现有库。
+
+~~~sh
+afu() { docker compose exec -T vault python -B vault_recovery.py "$@"; }
+dir=$(docker compose exec -T vault python -B -c 'import tempfile;print(tempfile.mkdtemp(dir="/state/data"))') || exit 1
+sha=$(afu snapshot "$dir/copy.afu") || exit 1
+printf '快照：%s/copy.afu  SHA-256：%s\n' "$dir" "$sha"
+afu verify "$dir/copy.afu" "$sha" &&
+afu restore "$dir/copy.afu" "$sha" "$dir/recovered"
+~~~
+
+- 快照与读取时的 vault.bin 逐字节相同，含历史设备授权，需私密保管，不能直接拿它替换运行库。单独保存可信 SHA-256。verify 同时核对摘要、密文认证和数据结构。
+- restore 只生成隔离的重加密库，去除设备、工具和网关授权，关闭自动纳入、停用 AI 取用并暂停条目。需要重新配对和审查权限。失败时不得使用残留目录，换新目录重试。不会启动或切换服务。
+- 不是跨平台迁移。必须保留原 Mac 钥匙串和加密助手，或独立保存 Linux 原主密钥。快照不含密钥文件、账本、使用记录或部署配置。请将快照移到独立受保护的存储，仍需按下文分别备份完整数据卷和密钥卷。
+- 只读 MCP 工具 credential_inventory 同时给出模型钥匙近 24 小时的正余量、零读数、旧或待确认、未知数量，不按账户加总，不发送厂商请求。
+
 ## Linux 快速开始
 
 使用一台你信任、能运行 Docker Engine 和 Compose v2 的 Linux 主机。需要本地持久卷、文件锁和宿主机网络支持；Web 端口 8878 必须空闲。不要在公共演示服务器、多租户共享主机或未加密的远程 Docker 接口上运行。
@@ -218,6 +248,7 @@ Bot 仅从内网主动访问 Telegram，**不需要公网入站端口**。请用
 2. 在服务私有目录创建单独的 `telegram.json`，内容格式 `{"token":"<BOT_TOKEN>","user_id":123456789}`，替换两个占位值。父目录须为服务用户私有（0700），文件同一用户持有，0400 或 0600，不能是链接。不要在源码、命令参数、历史或日志中放 Token。
    - macOS 公开版：`~/Library/Application Support/local.afukeyvault.web/telegram.json`；已有自定义安装用其实际 APP 目录。
    - Linux：`$AFU_KEYS/telegram.json`，默认 Compose 是 keys 卷中的 `/keys/private/telegram.json`（UID 10001）。首次初始化后再放入，运行容器的 keys 卷保持只读。
+   - 可选项 `"quota_report":true` 允许指定用户在私聊中发 `/report`。仅在收到该命令时读取本地库，返回已有额度读数的分组数量，不含原文、名称、地址、余额明细。默认关闭，不是主动查余额，也不启用早报。
 3. 重启服务。私聊发送 `/start`、`/health`、`/status`、`/today`、`/yesterday` 或 `/week`。在自检区检查连接；“轮询正常”只表示收取更新正常，需要收到私聊回复才算收发均成功。停用时移走配置并重启。
 4. 长轮询每次最多等待 20 秒，忽略旧消息、转发、群聊和非指令。首次采样建立基线；运行期间网关开关或授权状态、USD/CNY 各自预算占用档位（80%、100%，含估算与预占）变化时提醒，60 秒内合并变化。金额取自本地网关账本，非云厂商账单。服务或网络离线期间无法保证告警送达。
 

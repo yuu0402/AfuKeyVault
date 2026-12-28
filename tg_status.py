@@ -1,4 +1,4 @@
-"""Optional outbound-only gateway monitor. No vault reads or control operations."""
+"""Outbound-only monitor. Optional owner-requested aggregate counts; no control operations."""
 from datetime import datetime, timedelta, timezone
 import sqlite3
 import http.client
@@ -11,7 +11,7 @@ import threading
 import time
 
 
-def config(path):
+def config(path, *, options=False):
     parent = path.parent.lstat()
     if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
             or parent.st_mode & 0o077):
@@ -23,13 +23,14 @@ def config(path):
                 or stat.S_IMODE(st.st_mode) not in (0o400, 0o600) or st.st_size > 2048):
             raise ValueError
         doc = json.loads(f.read(2049))
-    if (not isinstance(doc, dict) or set(doc)-{'daily_hour'} != {'token', 'user_id'}
+    if (not isinstance(doc, dict) or type(doc.get('quota_report', False)) is not bool or set(doc)-{'daily_hour', 'quota_report'} != {'token', 'user_id'}
             or ('daily_hour' in doc and (type(doc['daily_hour']) is not int or not 0 <= doc['daily_hour'] <= 23))
             or type(doc['user_id']) is not int or not isinstance(doc['token'], str)
             or not 0 < doc['user_id'] < 2**52
             or not re.fullmatch(r'[1-9]\d{4,15}:[a-zA-Z0-9_-]{30,128}', doc['token'], re.ASCII)):
         raise ValueError
-    return doc['token'], doc['user_id'], doc.get('daily_hour')
+    base = doc['token'], doc['user_id'], doc.get('daily_hour')
+    return base+(doc.get('quota_report', False),) if options else base
 
 
 class Failure(Exception):
@@ -203,7 +204,32 @@ def snapshot(session):
     return (state, *levels, mode), text, '\n'.join(lines)
 
 
-HELP = '/health 对话渠道健康\n/status 网关状态\n/today 今日账本\n/yesterday 昨日汇总\n/week 近七日趋势\n只读，不接收钥匙。请在内网页面管理。'
+def quota_reader(store):
+    """Keep all data inside this callback; the monitor only gets integer buckets."""
+    from asset_types import quota_counts
+
+    def read():
+        with store.locked() as fd:
+            _, state = store.load(fd)
+            return quota_counts(state['items'].values())
+    return read
+
+
+def quota_report(reader):
+    if reader is None:
+        return '未开启额度摘要。请在内网页面查看。'
+    try:
+        result = reader()
+        values = [result[k] for k in ('total','positive','zero','stale','unknown')]
+        if not all(type(n) is int and 0 <= n <= 100000 for n in values) or sum(values[1:]) != values[0]:
+            raise ValueError
+        return ('额度快照 · 按模型钥匙计，共 %d 把\n近 24 小时：有余量 %d，读数为零 %d\n'
+                '旧或待确认 %d，未知 %d\n只读已有记录，未请求厂商。零读数不代表凭据失效。' % tuple(values))
+    except Exception:
+        return '暂时无法读取额度快照，未进行在线检测。'
+
+
+HELP = '/report 额度快照（需启用）\n/health 对话渠道健康\n/status 网关状态\n/today 今日账本\n/yesterday 昨日汇总\n/week 近七日趋势\n只读，不接收钥匙。请在内网页面管理。'
 
 
 def command(update, user, now):
@@ -214,11 +240,12 @@ def command(update, user, now):
             or msg.get('via_bot') or not 0 <= now-msg.get('date', 0) <= 90):
         return None
     text = msg.get('text')
-    return text if text in ('/start', '/help', '/status', '/health', '/today', '/yesterday', '/week') else None
+    return text if text in ('/start', '/help', '/report', '/status', '/health', '/today', '/yesterday', '/week') else None
 
 
 class Monitor:
-    def __init__(self, token, user, session, stop, daily_hour=None, alert_clock=None):
+    def __init__(self, token, user, session, stop, daily_hour=None, alert_clock=None, reader=None):
+        self.reader = reader
         self.token, self.user, self.session, self.stop = token, user, session, stop
         self.daily_hour = daily_hour
         self.last_tick = local_time()
@@ -263,7 +290,9 @@ class Monitor:
                     parts.append(digest(history))
                 if daily or reply == '/yesterday':
                     parts.append(digest(history, yesterday=True))
-            if reply == '/health':
+            if reply == '/report':
+                parts.append(quota_report(self.reader))
+            elif reply == '/health':
                 parts.append(status if key[-1] in ('healthy','standby','unavailable') else status+'\n'+route_note(None))
             elif reply and reply not in ('/week', '/yesterday'):
                 parts.append({'/today': costs, '/status': status}.get(reply, HELP))
@@ -298,9 +327,9 @@ def start(api, folder):
     api.telegram = None
     api.telegram_invalid = False
     try:
-        token, user, hour = config(folder/'telegram.json')
+        token, user, hour, reports = config(folder/'telegram.json', options=True)
         monitor = Monitor(token, user, getattr(api.store, 'gateway_session', None), api.stop, hour,
-                          AlertClock(api.store.path.parent))
+                          AlertClock(api.store.path.parent), quota_reader(api.store) if reports else None)
         threading.Thread(target=monitor.run, name='tg-status', daemon=True).start()
         api.telegram = monitor
     except FileNotFoundError:

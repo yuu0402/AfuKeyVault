@@ -9,6 +9,34 @@ PROFILES = dict(nezha='哪吒面板', quark_cookie='夸克网盘 Cookie', drive1
 LOCAL_KINDS = frozenset(PROFILES) | {'ssh'}
 
 
+def quota_counts(rows, now=None):
+    """One bucket per model key. Never infer an empty account from one sublimit."""
+    now = now or datetime.now(timezone.utc)
+    out = dict(total=0, positive=0, zero=0, stale=0, unknown=0)
+    for row in rows:
+        if row.get('kind') != 'api_key':
+            continue
+        out['total'] += 1
+        q = row.get('quota') if 'quota' in row else row.get('quota_v5')
+        q = q if isinstance(q, dict) else {}
+        value = q.get('remaining')
+        bucket = 'unknown'
+        if q.get('stale') or (row.get('quota_view') or {}).get('unconfirmed'):
+            bucket = 'stale'
+        elif (q.get('state') == 'available' and not q.get('unlimited')
+              and type(value) in (int, float) and 0 <= value <= 2**53 and math.isfinite(value)):
+            try:
+                at = datetime.fromisoformat(q['checked_at'].replace('Z', '+00:00'))
+                if 0 <= (now-at).total_seconds() <= 86400:
+                    bucket = 'positive' if value > 0 else 'zero'
+                else:
+                    bucket = 'stale'
+            except (KeyError, ValueError, TypeError, AttributeError, OverflowError):
+                pass
+        out[bucket] += 1
+    return out
+
+
 def display_kind(row):
     if row.get('kind') == 'password' and row.get('sealed_profile') in PROFILES:
         return row['sealed_profile']

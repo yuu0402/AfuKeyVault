@@ -41,6 +41,75 @@ class LinuxVault(unittest.TestCase):
         self.blob = self.store.path/"vault.bin"
         self.master = self.keys/"master.key"
 
+    def test_snapshot_and_isolated_restore(self):
+        import hashlib, vault_recovery as recovery
+        from vault_data import Store
+        from secret_items import edit
+        from tg_status import quota_reader
+        path = self.data.resolve()/'copy.afu'
+        target = self.data.resolve()/'isolated'
+        self.store.path = self.store.path.resolve()
+        with self.store.locked() as fd:
+            vid, state = self.store.load(fd)
+            row = edit(state, dict(kind='ssh',api_key='fixture-text-not-a-key',label='test'))
+            row.update(allow_ai=True,cli_grant={'fixture':'old'})
+            state.update(devices={'old':{}}, gateway_control=dict(enabled=True, auto_official=True),
+                         tools={'test':'old'})
+            self.store.save(fd,vid,state)
+        before = self.blob.read_bytes()
+        sha = recovery.snapshot(self.store,path)
+        self.assertEqual(sha, hashlib.sha256(before).hexdigest())
+        self.assertEqual(path.read_bytes(), before)
+        self.assertNotIn(b'fixture-text-not-a-key',before)
+        self.assertEqual(path.stat().st_mode & 0o777,0o600)
+        self.assertEqual(recovery.restore(path,self.store.codec,sha,target),1)
+        copy = Store(target,self.store.codec)
+        with copy.locked() as fd:
+            ident, restored = copy.load(fd)
+        self.assertEqual(vid,ident)
+        self.assertEqual(restored['devices'],{})
+        self.assertNotIn('tools',restored)
+        self.assertFalse(any(restored['gateway_control'].values()))
+        out = restored['secrets'][row['id']]
+        self.assertTrue(out['secret'] == row['secret'])
+        self.assertFalse(out['allow_ai'])
+        self.assertTrue(out['paused'])
+        self.assertNotIn('cli_grant',out)
+        self.assertEqual(quota_reader(copy)()['total'],0)
+        self.assertEqual(self.blob.read_bytes(),before)
+        with self.assertRaises(FileExistsError):
+            recovery.restore(path,self.store.codec,sha,target)
+        with self.assertRaises(FileExistsError):
+            recovery.snapshot(self.store,path)
+
+    def test_snapshot_wrong_key_tampering_and_permissions(self):
+        import hashlib, vault_recovery as recovery
+        self.store.path = self.store.path.resolve()
+        path = self.data.resolve()/'sample.afu'
+        target = self.data.resolve()/'isolated'
+        sha = recovery.snapshot(self.store,path)
+        other = linux.open_store(self.data.parent/'other', self.data.parent/'otherkey',True)
+        with self.assertRaises(VaultError):
+            recovery.restore(path,other.codec,sha,target)
+        with self.assertRaises(VaultError):
+            recovery.restore(path,self.store.codec,'0'*64,target)
+        path.chmod(0o644)
+        with self.assertRaises(VaultError):
+            recovery.verified(path,self.store.codec,sha)
+        path.chmod(0o600)
+        link = path.with_name('link')
+        link.symlink_to(path)
+        with self.assertRaises(OSError):
+            recovery.verified(link,self.store.codec,sha)
+        altered = bytearray(path.read_bytes())
+        altered[-1] ^= 1
+        path.write_bytes(altered)
+        with self.assertRaises(VaultError):
+            recovery.restore(path,self.store.codec,hashlib.sha256(altered).hexdigest(),target)
+        self.assertFalse(target.exists())
+        with self.assertRaises(VaultError):
+            recovery.snapshot(self.store,self.store.path/'snapshot.afu')
+
     def test_roundtrip(self):
         self.assertEqual(self.master.stat().st_mode & 0o777, 0o600)
         for _ in range(2):

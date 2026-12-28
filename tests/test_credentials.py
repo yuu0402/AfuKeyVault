@@ -153,6 +153,22 @@ class LocalProfiles(TestCase):
         with self.assertRaises(HttpError):
             self.add('quark_cookie',base_url='https://elsewhere.invalid')
 
+    def test_quota_snapshot(self):
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        def key(value, days=0, **extra):
+            return dict(kind='api_key',label='sensitive-data',quota=dict(state='available',remaining=value,
+                        checked_at=(now-timedelta(days=days)).isoformat(),**extra))
+        rows = [key(1),key(0),key(False),key(100,2),key(0,stale=True),key(0,unlimited=True),
+                key(100,-1),dict(kind='password'),dict(kind='api_key')]
+        expected = dict(total=8,positive=1,zero=1,unknown=3,stale=3)
+        self.assertEqual(at.quota_counts(rows,now),expected)
+        self.assertEqual(at.quota_counts([dict(kind='api_key',quota_v5=x.get('quota')) for x in rows if x['kind']=='api_key'],now),expected)
+        with patch.object(mcp,'overview',return_value=dict(items=rows)):
+            out = mcp.credential_inventory({})
+            self.assertNotIn('sensitive-data',str(out))
+            self.assertEqual(out['模型钥匙额度快照']['未知'],3)
+
     def test_inventory_fixed_output(self):
         from datetime import datetime, timezone, timedelta
         now = datetime.now(timezone.utc)

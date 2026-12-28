@@ -36,6 +36,13 @@ assert not os.statvfs(data).f_flag & os.ST_RDONLY
 assert (keys/'master.key').stat().st_mode & 0o777 == 0o600
 assert (data/'vault/vault.bin').stat().st_mode & 0o777 == 0o600
 """)
+    folder = execute("-c", "import tempfile;print(tempfile.mkdtemp())").strip()
+    snap = folder+"/backup.afu"
+    sha = execute("vault_recovery.py", "snapshot", snap).strip()
+    assert len(sha) == 64
+    assert "authenticated" in execute("vault_recovery.py", "verify", snap, sha)
+    assert "isolated restore" in execute("vault_recovery.py", "restore", snap, sha, folder+"/isolated")
+    print("PASS: authenticated snapshot, isolated restore")
     out = execute("linux_vault.py", "mcp", input="".join(json.dumps(req)+"\n" for req in [
         dict(jsonrpc="2.0", id=1, method="tools/list"),
         dict(jsonrpc="2.0", id=2, method="tools/call", params={"name":"list_entries","arguments":{}}),
@@ -45,6 +52,7 @@ assert (data/'vault/vault.bin').stat().st_mode & 0o777 == 0o600
     assert entries["result"]["isError"] is False
     assert inventory["result"]["isError"] is False
     assert json.loads(inventory["result"]["content"][0]["text"])["天数"] == 7
+    assert "模型钥匙额度快照" in json.loads(inventory["result"]["content"][0]["text"])
     return execute("-c", "import linux_vault as l;s=l.open_store(*l.locations());\nwith s.locked() as fd:print(s.load(fd)[0].hex())")
 
 

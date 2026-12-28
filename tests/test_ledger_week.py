@@ -68,6 +68,37 @@ class LedgerTests(unittest.TestCase):
             save(0)
             self.assertEqual(tg.config(cfg)[2],0)
 
+    def test_report_is_opt_in_and_private(self):
+        from unittest.mock import Mock
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp)/'telegram.json'
+            for opt in (False,True,1,'yes'):
+                cfg.write_text(json.dumps(dict(token='12345:'+'f'*35,user_id=42,quota_report=opt)))
+                cfg.chmod(0o600)
+                if type(opt) is not bool:
+                    with self.assertRaises(ValueError):
+                        tg.config(cfg,options=True)
+                else:
+                    self.assertIs(tg.config(cfg,options=True)[3],opt)
+        read = Mock(return_value=dict(total=3,positive=1,zero=1,unknown=1,stale=0,label='never-show'))
+        wrong = message('/report')
+        wrong['message']['from']['id'] = 11
+        for req in [wrong,message('/report extra'),message('/start')]:
+            with patch.object(tg,'call',side_effect=[[req],{}]):
+                tg.Monitor('fixture',42,None,threading.Event(),reader=read).step()
+        read.assert_not_called()
+        with patch.object(tg,'call',side_effect=[[message('/report')],{}]) as wire:
+            tg.Monitor('fixture',42,None,threading.Event(),reader=read).step()
+            read.assert_called_once()
+            text = wire.call_args.args[2]['text']
+            self.assertIn('读数为零 1',text)
+            self.assertNotIn('never-show',text)
+        self.assertIn('未开启', tg.quota_report(None))
+        read.return_value['zero'] = 'never-show'
+        self.assertIn('无法读取',tg.quota_report(read))
+        read.side_effect = ValueError('never-show')
+        self.assertNotIn('never-show',tg.quota_report(read))
+
     def test_read_only_commands(self):
         for command in ('/week','/yesterday'):
             msg = message(command)

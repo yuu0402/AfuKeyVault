@@ -86,6 +86,7 @@
 !v5_switch.py
 !vault.py
 !vault_data.py
+!vault_recovery.py
 !vault_upstream.py
 !vault_write.py
 !verdict_rules.json

@@ -44,14 +44,14 @@ def send(c,outbound,r,p=None,*,before_post):
 
 
 def available(api,r):
-    from vault_upstream import DiodosHTTPS, proxy_dns_guard
+    from vault_upstream import provider_https, proxy_dns_guard
     import socket
     name=r['models'][0]
     model=awswire.PROFILES[name].removeprefix('us.')
     path='/foundation-model-availability/'+model
     try:
         proxy_dns_guard(CONTROL,socket.getaddrinfo)
-        with contextlib.closing(DiodosHTTPS(CONTROL,api.proxy(),time.monotonic()+8)) as c:
+        with contextlib.closing(provider_https(CONTROL,api.proxy(),time.monotonic()+8)) as c:
             c.connect(); c.sock.settimeout(6)
             c.request('GET',path,None,headers(r,CONTROL,path,b'',stamp()))
             u=c.getresponse()

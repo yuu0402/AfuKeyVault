@@ -1,0 +1,147 @@
+"""Exercise a real encrypted disposable service. No personal vault, cloud or vendor requests."""
+import contextlib
+import http.client
+import importlib.util
+import json
+import os
+from pathlib import Path
+import socket
+import tempfile
+import time
+import unittest
+from unittest.mock import patch
+
+import web
+import vault_upstream as upstream
+from vault_data import VaultError
+if importlib.util.find_spec("cryptography"):
+    import linux_vault as linux
+else:
+    linux = None
+
+
+def request(port, path, body=None, **headers):
+    with contextlib.closing(http.client.HTTPConnection("127.0.0.1", port, timeout=5)) as c:
+        if body is not None:
+            headers.setdefault("Origin", "http://127.0.0.1:%d" % port)
+            headers.update({"X-KV": "1", "Content-Type": "application/json"})
+        c.request("GET" if body is None else "POST", path,
+                  None if body is None else json.dumps(body), headers)
+        r = c.getresponse()
+        return r.status, json.loads(r.read()), r.getheader("Set-Cookie")
+
+
+@unittest.skipIf(linux is None, "optional Linux dependencies not installed")
+class LinuxVault(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.data, self.keys = Path(tmp.name)/"data", Path(tmp.name)/"keys"
+        self.store = linux.open_store(self.data, self.keys, True)
+        self.blob = self.store.path/"vault.bin"
+        self.master = self.keys/"master.key"
+
+    def test_roundtrip(self):
+        self.assertEqual(self.master.stat().st_mode & 0o777, 0o600)
+        for _ in range(2):
+            with self.store.locked() as fd:
+                vid, state = self.store.load(fd)
+                state["fixture"] = "synthetic-private-value"
+                before = self.blob.read_bytes()
+                self.store.save(fd, vid, state)
+                self.assertNotEqual(before, self.blob.read_bytes())
+                self.assertNotIn(b"synthetic-private-value", self.blob.read_bytes())
+        store = linux.open_store(self.data, self.keys, True)
+        with store.locked() as fd:
+            self.assertEqual(store.load(fd)[1]["fixture"], state["fixture"])
+
+    def test_key_missing_wrong_or_public(self):
+        blob = self.blob.read_bytes()
+        self.master.chmod(0o644)
+        with self.assertRaises(VaultError):
+            linux.open_store(self.data, self.keys)
+        self.master.chmod(0o600)
+        self.master.write_bytes(os.urandom(32))
+        with self.assertRaises(VaultError):
+            linux.open_store(self.data, self.keys, True)
+        self.master.unlink()
+        with self.assertRaises(OSError):
+            linux.open_store(self.data, self.keys, True)
+        self.assertFalse(self.master.exists())
+        self.assertEqual(self.blob.read_bytes(), blob)
+
+    def test_incomplete_or_overlapping(self):
+        with self.assertRaises(VaultError):
+            linux.open_store(self.data, self.data, True)
+        self.blob.unlink()
+        with self.assertRaises(OSError):
+            linux.open_store(self.data, self.keys, True)
+        self.assertFalse(self.blob.exists())
+
+    def test_binding(self):
+        raw = bytearray(self.blob.read_bytes())
+        for i in (4, -1):
+            other = raw.copy()
+            other[i] = (ord("a") if raw[i] != ord("a") else ord("b"))
+            self.blob.write_bytes(other)
+            with self.assertRaises(VaultError):
+                linux.open_store(self.data, self.keys, True)
+            self.assertEqual(self.blob.read_bytes(), other)
+
+    def test_policy(self):
+        self.assertIs(linux.service(self.store).proxy(), upstream.DIRECT_HTTPS)
+        for bad in ("http://example.ts.net", "https://x.y.ts.net/", "https://x.y.ts.net.evil", "https://x@y.ts.net"):
+            with self.assertRaises(VaultError):
+                linux.private_url(bad)
+        for ip in ("127.0.0.1", "169.254.169.254", "10.0.0.1", "100.64.0.1"):
+            answer = [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, 443))]
+            with patch.object(socket, "getaddrinfo", return_value=answer), self.assertRaises(ValueError):
+                upstream.provider_https("test.invalid", upstream.DIRECT_HTTPS, time.monotonic()+10)
+        with patch.object(upstream, "DiodosHTTPS") as proxy:
+            upstream.provider_https("test.invalid", 7890, 0)
+            proxy.assert_called_once_with("test.invalid", 7890, 0)
+
+    def test_web_and_gateway(self):
+        with linux.running(self.store, 0, gateway_port=0, refresh_prices=False) as srv:
+            port = srv.server_port
+            self.assertEqual(srv.server_address[0], "127.0.0.1")
+            self.assertEqual(request(port, "/api/overview")[0], 401)
+            self.assertEqual(request(port, "/api/overview", Host="unknown.invalid")[0], 403)
+            code = dict(code=web.new_code(self.data, short=True))
+            self.assertEqual(request(port, "/api/login", code, Origin="https://other.invalid")[0], 403)
+            status, reply, cookie = request(port, "/api/login", code)
+            self.assertEqual(status, 200)
+            self.assertIsNone(cookie)
+            self.assertEqual(request(port, "/api/login", code)[0], 401)
+            auth = {"X-KV-Session": reply["token"]}
+            status, data, _ = request(port, "/api/overview", **auth)
+            self.assertEqual(status, 200)
+            self.assertIn("items", data)
+            self.assertEqual(request(port, "/api/pair", {}, **auth)[0], 409)
+            self.assertEqual(request(port, "/v5/gateway/status", **auth)[0], 200)
+            gw = self.store.gateway_session
+            self.assertFalse(gw.live())
+            self.assertTrue(gw.embedded)
+            self.assertEqual(gw.addresses[0][0], "127.0.0.1")
+            self.assertEqual(request(gw.port, "/v1/models")[0], 503)
+            self.assertEqual(request(port, "/api/logout", {}, **auth)[0], 200)
+            self.assertEqual(request(port, "/api/overview", **auth)[0], 401)
+        self.assertFalse((self.store.path/"gw.stop").exists())
+
+    def test_secure_cookie(self):
+        host = "vault.example.ts.net"
+        url = "https://" + host
+        with linux.running(self.store, 0, url) as srv:
+            port = srv.server_port
+            body = dict(code=web.new_code(self.data))
+            status, reply, cookie = request(port, "/api/login", body, Host=host, Origin=url)
+            self.assertEqual(status, 200)
+            self.assertNotIn("token", reply)
+            for flag in ("HttpOnly", "Secure", "SameSite=Strict"):
+                self.assertTrue(flag in cookie)
+            auth = dict(Host=host, Cookie=cookie.split(";")[0], Origin=url)
+            self.assertEqual(request(port, "/api/overview", **auth)[0], 200)
+            if importlib.util.find_spec("segno"):
+                status, response, _ = request(port, "/api/pair", {}, **auth)
+                self.assertEqual(status, 200)
+                self.assertTrue(response["qr"].startswith("data:image/png;base64,"))

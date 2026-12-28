@@ -202,9 +202,9 @@ class Handler(BaseHTTPRequestHandler):
             error.code, error.detail = code, message
             raise error
         host = self.headers.get_all("Host")
-        url = settings(self.server.folder)
+        url = self.server.private_url if hasattr(self.server, "private_url") else settings(self.server.folder)
         if not host or len(host) != 1 or not (self.local() or url and host[0] == url[len("https://"):]):
-            deny("invalid_host", "访问地址与钥匙库配置不符，请从 Mac 桌面图标或已配置的网址打开。")
+            deny("invalid_host", "访问地址与钥匙库配置不符，请从本机入口或已配置的私有网址打开。")
         origin = self.headers.get("Origin")
         if post:
             want = ("http://" if self.local() else "https://") + host[0]
@@ -376,7 +376,7 @@ class Handler(BaseHTTPRequestHandler):
             devices = state["devices"]
             if not held or held.get("by") and held["by"] not in devices:
                 error = HttpError(401)
-                error.detail = "这个码不对或已经过期。请在 Mac 上重新点一次。"
+                error.detail = "这个码不对或已经过期。请重新生成登录码。"
                 raise error
             agent = self.headers.get("User-Agent", "")
             kind = "iPhone" if "iPhone" in agent else "iPad" if "iPad" in agent else \
@@ -455,16 +455,22 @@ class Handler(BaseHTTPRequestHandler):
             raise HttpError(503) from None
         return self.answer({"ok": True})
 
+    def pair_qr(self, link):
+        if not hasattr(self.server, "private_url"):
+            return qr(self.server.folder, link)
+        import segno
+        return segno.make_qr(link).png_data_uri(scale=5)
+
     def pair(self, device):
         self.server.tries.spend(device)
-        url = settings(self.server.folder)
+        url = self.server.private_url if hasattr(self.server, "private_url") else settings(self.server.folder)
         if not url:
             error = HttpError(409)
-            error.detail = "手机访问还没开通，现在只能在这台 Mac 上用。"
+            error.detail = "手机访问还没开通，请先配置私有 HTTPS 入口。"
             raise error
         link = url + "/#code=" + new_code(self.server.folder, by=device)
         typed = new_code(self.server.folder, short=True, by=device)
-        return self.answer({"url": url, "code": typed, "qr": qr(self.server.folder, link), "minutes": CODE_SECONDS // 60})
+        return self.answer({"url": url, "code": typed, "qr": self.pair_qr(link), "minutes": CODE_SECONDS // 60})
 
 
 class Server(ThreadingHTTPServer):

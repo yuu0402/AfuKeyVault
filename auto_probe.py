@@ -69,8 +69,8 @@ def _watching_heads(make):
     return connect
 
 
-if not hasattr(v5_checks.DiodosHTTPS, "wrapped"):
-    v5_checks.DiodosHTTPS = _watching_heads(v5_checks.DiodosHTTPS)
+if not hasattr(v5_checks.provider_https, "wrapped"):
+    v5_checks.provider_https = _watching_heads(v5_checks.provider_https)
 
 PROMPT = "1+1 等于几？只回数字。"
 OUTPUT = 32               # enough to say something visible

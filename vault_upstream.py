@@ -120,6 +120,16 @@ class PinnedHTTPS(http.client.HTTPSConnection):
         raise OSError
 
 
+DIRECT_HTTPS = object()
+
+
+def provider_https(host, port, deadline):
+    """Only an explicit in-process policy may select direct verified public HTTPS."""
+    if port is DIRECT_HTTPS:
+        return PinnedHTTPS(host, checked_addresses(host, socket.getaddrinfo), deadline)
+    return DiodosHTTPS(host, port, deadline)
+
+
 class DiodosHTTPS(http.client.HTTPSConnection):
     """The sole local proxy peer. Provider headers are sent only inside verified TLS."""
     def __init__(self, host, port, deadline):

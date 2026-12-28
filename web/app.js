@@ -123,7 +123,7 @@ async function call(path, body) {
     out = (await res.json().catch(() => null)) || {};
     if (timeout?.signal.aborted) throw new Error('timeout');
   } catch (e) {
-    const error = new Error('连不上家里的 Mac。');
+    const error = new Error('连不上钥匙库服务器。');
     error.offline = true;
     throw error;
   } finally { if (timer) clearTimeout(timer); }
@@ -580,7 +580,7 @@ function fillSheet(id, mode, kept) {
     } catch (e) {
       if (e.stale) { if (await reread(id) && save.isConnected) fillSheet(id, now, {...typed(), note: STALE}); return; }
       if (e.status === 404 && !await reread(id)) return;
-      fail(e.status === 404 ? '这台 Mac 上的服务还没有这个功能。' : e.message); save.disabled = false;
+      fail(e.status === 404 ? '当前服务还没有这个功能。' : e.message); save.disabled = false;
     }
   }}, '记下来');
   present(modal, 'form', '自己补一个数', {left: h('button', {class: 'tool', onclick: closeModal}, '取消')}, [
@@ -1471,7 +1471,7 @@ function reportPage() {
 function settingsPage() {
   const line = (pic, label, text, run, cls) => h('button', {class: 'line act' + (cls ? ' ' + cls : ''), onclick: run}, icon(pic), h('span', {class: 'line-text'}, h('b', {}, label), text ? h('small', {}, text) : null), glyph('next'));
   return [
-    pageTop('设置', h('p', {class: 'said'}, '钥匙都加密放在家里的 Mac 上，只有自己的网络能打开。')),
+    pageTop('设置', h('p', {class: 'said'}, '钥匙都加密放在钥匙库服务器上，只有自己的网络能打开。')),
     h('div', {class: 'page-in two'}, h('div', {class: 'front-col'},
       h('section', {class: 'part'}, secHead('手机'),
         line('phone', '给手机扫码登录', '出一个二维码，十分钟内有效', openPhone),
@@ -1970,7 +1970,7 @@ async function letAi(x, on) {
   if (!on && !await ask({title: '不让 AI 用“' + title(x) + '”了？', message: 'AI 助手和本机取用命令不再给这条，随时能再打开。' + (doorSay(x) && doorSay(x) + '。'), ok: '关掉', no: '先不关'})) return;
   hideSecret(); busy.add('ai:' + x.id); refreshDetail(x.id);
   let said = on ? '打开了，AI 能用这条' : '关掉了，随时能再打开', kind = 'good';
-  try { await act('/v2/items/' + x.id + '/update', {allow_ai: on}); } catch (e) { kind = 'bad'; said = e.status === 403 ? '这台没有权限。要从家里 Mac 的桌面图标重新打开钥匙库再试' : e.status === 404 ? '这一条已经不在库里了' : e.status === 409 ? '这一条里没有能给 AI 用的内容' : e.message; }
+  try { await act('/v2/items/' + x.id + '/update', {allow_ai: on}); } catch (e) { kind = 'bad'; said = e.status === 403 ? '这台没有权限。请使用新的所有者登录码再试' : e.status === 404 ? '这一条已经不在库里了' : e.status === 409 ? '这一条里没有能给 AI 用的内容' : e.message; }
   busy.delete('ai:' + x.id);
   await load(true); refreshDetail(x.id);
   const y = byId(x.id);
@@ -1987,7 +1987,7 @@ const MAY = {repo: '读写所有仓库', public_repo: '读写公开仓库', 'rea
 const MISSING = x => x.purpose && (x.kind !== 'platform' || x.linked_account) ? [] : [[x.purpose, '用处'], [x.used_in, '用在哪'], [x.kind !== 'platform' || x.linked_account, '登录的账号'], [x.kind !== 'platform' || quotaOfPlan(x) || plan(x).tier, '额度'], [!['platform', 'token'].includes(x.kind) || dueOf(x), '到期']].filter(m => !m[0]).map(m => m[1]);
 // A slip with the few things worth writing down, and nothing that could change the key itself.
 function jotSheet(x) {
-  const note = h('p', {class: 'problem', role: 'alert', hidden: true}), boxes = [['purpose', '用处', '比如 给自己发提醒'], ['used_in', '用在哪', '比如 家里的 Mac'], x.kind === 'platform' ? ['linked_account', '登录的账号', '邮箱或者手机号'] : null, ['label', '名称', ''], ['note', '备注', '']].filter(Boolean).map(([key, name, hint]) => [key, name, h(key === 'note' ? 'textarea' : 'input', {type: key === 'note' ? null : 'text', rows: key === 'note' ? 2 : null, value: x[key] || '', placeholder: hint || null, 'aria-label': name, autocomplete: 'off', autocapitalize: 'none', maxlength: key === 'note' ? '2000' : key === 'label' ? '100' : '180'})]), was = boxes.map(b => b[2].value);
+  const note = h('p', {class: 'problem', role: 'alert', hidden: true}), boxes = [['purpose', '用处', '比如 给自己发提醒'], ['used_in', '用在哪', '比如 钥匙库服务器'], x.kind === 'platform' ? ['linked_account', '登录的账号', '邮箱或者手机号'] : null, ['label', '名称', ''], ['note', '备注', '']].filter(Boolean).map(([key, name, hint]) => [key, name, h(key === 'note' ? 'textarea' : 'input', {type: key === 'note' ? null : 'text', rows: key === 'note' ? 2 : null, value: x[key] || '', placeholder: hint || null, 'aria-label': name, autocomplete: 'off', autocapitalize: 'none', maxlength: key === 'note' ? '2000' : key === 'label' ? '100' : '180'})]), was = boxes.map(b => b[2].value);
   const save = h('button', {class: 'btn', onclick: async () => {
     const send = {}; boxes.forEach(([key, , el], i) => { if (el.value !== was[i]) send[key] = el.value.trim(); });
     if (!Object.keys(send).length) return closeModal();
@@ -2019,7 +2019,7 @@ function otherDetail(x, holder, eye) {
       copyIt || testIt ? h('div', {class: 'actions'}, copyIt, testIt) : null, resultBlock(toldSo(x))], {lead: otherMark(x), cls: t && t.rank < 5 ? 'short' : ''}),
     h('div', {class: 'page-in'},
       facts.length || add || tagged ? h('section', {class: 'part facts' + (facts.length ? '' : ' bare')}, facts.length ? [secHead('这是干什么的'), facts, tagged, add] : [add, tagged]) : null,
-      c.owner_required ? h('p', {class:'said'}, '手动查询需要所有者权限，请从 Mac 桌面图标重新打开钥匙库。') : null,
+      c.owner_required ? h('p', {class:'said'}, '手动查询需要所有者权限，请使用新的所有者登录码。') : null,
       meterPart(x),
       planned ? planPart(x) : null,
       scopes.length || x.permission_warning ? h('section', {class: 'part may'}, secHead('拿着它能做什么'), scopes.map(s => h('div', {class: 'cell'}, h('span', {class: 'k'}, MAY[s] || s), MAY[s] ? h('span', {class: 'v mono'}, s) : null)), x.permission_warning ? h('p', {class: 'todo'}, plain(x.permission_warning)) : null, scopes.length ? h('p', {class: 'foot'}, '只列官方说有、我们认得的，不一定全。') : null) : null,
@@ -2075,7 +2075,7 @@ function otherFields(kind, old, seed, planOnly) {
   // A new membership: which one, what level, until when, how much. The allowance waits behind one tap.
   const spare = b => ['remaining', 'total', 'resets_at'].includes(b.key);
   const money = k.plan === 'open' && !old ? [MEMBER.filter(b => !spare(b)).map(make), foldOf('还有额度要记（可不填）', MEMBER.filter(spare).map(make))] : k.plan ? foldOf('等级、额度、到期（可不填）', MEMBER.map(make), k.plan === 'open' || (old && Object.keys(src).length > 0)) : null;
-  const extra = foldOf('名称、用途、备注（可不填）', [box('b', 'label', '名称'), box('b', 'purpose', '拿来干什么'), box('b', 'used_in', '用在哪', {hint: '比如 家里的 Mac'}), ...k.more, k.need.includes(WHO) ? null : box('b', 'linked_account', '关联哪个账号'), kind === 'note' || kind === 'membership' ? null : box('b', 'note', '备注'), box('b', 'tags', '标签，逗号分开', {hint: '登录凭据可标 AI账号:Gemini'})].filter(Boolean).map(b => {
+  const extra = foldOf('名称、用途、备注（可不填）', [box('b', 'label', '名称'), box('b', 'purpose', '拿来干什么'), box('b', 'used_in', '用在哪', {hint: '比如 钥匙库服务器'}), ...k.more, k.need.includes(WHO) ? null : box('b', 'linked_account', '关联哪个账号'), kind === 'note' || kind === 'membership' ? null : box('b', 'note', '备注'), box('b', 'tags', '标签，逗号分开', {hint: '登录凭据可标 AI账号:Gemini'})].filter(Boolean).map(b => {
     if (b.key !== 'tags') return make(b);
     const v = old ? (old.tags || []).join('，') : ''; el['b.tags'] = h('input', {type: 'text', value: v, autocomplete: 'off', 'aria-label': b.label}); was['b.tags'] = v; return h('label', {class: 'fieldset'}, h('span', {}, b.label), el['b.tags']);
   }), !!old);
@@ -2138,7 +2138,7 @@ function pickKind() {
     : [h('div', {class: 'kinds'}, ['api_key', ...USUAL].map(card), open, more)], closeModal, true);
 }
 // The line under every form. What it promises about the AI is only ever what the Mac itself has said.
-const KEPT = (kind, x) => '加密放在家里的 Mac 上' + ({off: '。这一条你关掉了，不给 AI 用。', look: '，AI 只能查看和整理。', on: '，AI 能用。不想给它用，点开这一条就能关。', stuck: '，AI 能用。不想给它用，点开这一条就能关。', '': '。'}[x ? aiOf(x) : !aiTold() ? '' : kind === 'membership' ? 'look' : 'on']);
+const KEPT = (kind, x) => '加密放在钥匙库服务器上' + ({off: '。这一条你关掉了，不给 AI 用。', look: '，AI 只能查看和整理。', on: '，AI 能用。不想给它用，点开这一条就能关。', stuck: '，AI 能用。不想给它用，点开这一条就能关。', '': '。'}[x ? aiOf(x) : !aiTold() ? '' : kind === 'membership' ? 'look' : 'on']);
 function otherForm(kind, old) {
   const f = otherFields(kind, old), note = h('p', {class: 'problem', role: 'alert', hidden: true}), save = h('button', {class: 'tool strong'}, '保存'), had = !!old && Object.values(plan(old).sources || {}).includes('manual');
   const fail = text => { note.textContent = text; note.hidden = false; modal.querySelector('.panel-body').scrollTop = 0; };
@@ -2419,7 +2419,7 @@ function balanceBlock(x) {
 }
 
 function resultBlock(x) {
-  if (running(x)) return h('div', {class: 'result run', role: 'status'}, h('i', {class: 'spin'}), x.probe_now && x.probe_now.state === 'queued' ? '排队中，Mac 会接着测' : '正在测…');
+  if (running(x)) return h('div', {class: 'result run', role: 'status'}, h('i', {class: 'spin'}), x.probe_now && x.probe_now.state === 'queued' ? '排队中，服务端会接着测' : '正在测…');
   if (problems[x.id]) return h('div', {class: 'result bad', role: 'alert'}, problems[x.id]);
   const done = finished[x.id];
   if (!done) return null;
@@ -2607,14 +2607,14 @@ function filterSheet() {
 // Reading the local overview is not a paid probe or a provider quota check.
 let overviewAt = '', overviewSequence = 0;
 function overviewStrip() {
-  const label = stale ? '上次同步 ' : 'Mac 同步 · ';
+  const label = stale ? '上次同步 ' : '服务端同步 · ';
   const button = h('button', {class: 'text', 'aria-label': '同步概览，不发起平台测试', onclick: async () => {
     button.disabled = true;
     button.textContent = '同步中…';
     try { await load(true); }
     finally { button.disabled = false; button.textContent = '同步概览'; }
   }}, '同步概览');
-  const strip = h('div', {class: 'overview-sync', title: '只读取 Mac 上的概览，各平台查询时间见详情'},
+  const strip = h('div', {class: 'overview-sync', title: '只读取服务端概览，各平台查询时间见详情'},
     h('small', {}, label + (when(overviewAt) || '待确认')), button);
   Object.assign(strip.style, {display:'flex', alignItems:'center', justifyContent:'space-between', gap:'8px', fontSize:'14px'});
   button.style.color = 'var(--acc)';
@@ -2634,7 +2634,7 @@ async function load(quiet) {
   } catch (e) {
     if (request !== overviewSequence) return;
     if (!data) { if (!document.querySelector('.login')) showOffline(e); return; }
-    const reason = e.offline ? '无法连接 Mac，请检查内网或 Tailscale。' : e.status === 403 ? (e.code === 'invalid_origin' ? '页面来源不符，请从原入口重新打开。' : e.code === 'invalid_host' ? '访问地址不符，请核对内网网址。' : '当前设备没有查看权限，请核对配对状态。') : e.status ? '概览同步失败（' + e.status + '）。' : e.message;
+    const reason = e.offline ? '无法连接服务端，请检查内网或 Tailscale。' : e.status === 403 ? (e.code === 'invalid_origin' ? '页面来源不符，请从原入口重新打开。' : e.code === 'invalid_host' ? '访问地址不符，请核对内网网址。' : '当前设备没有查看权限，请核对配对状态。') : e.status ? '概览同步失败（' + e.status + '）。' : e.message;
     stale = reason + ' 当前显示上次同步的内容。';
     if (!quiet) toast(e.message, 'bad');
     if (frame) renderBody();
@@ -2682,7 +2682,7 @@ async function runOne(x, work, announce) {
   });
   const now = byId(x.id);
   if (failed) toast(failed, 'bad');
-  else if (now && now.probe_now && now.probe_now.state) toast('已排队，Mac 会接着测');
+  else if (now && now.probe_now && now.probe_now.state) toast('已排队，服务端会接着测');
   else if (announce && now) toast(full(now) + '：' + (usageOf(now) ? stateWord(now) : WORD[now.view.state]), now.view.state === 'good' ? 'good' : '');
 }
 
@@ -2810,7 +2810,7 @@ async function testStations(list) {
     for (const x of list) {
       try { await pay('/v2/items/' + x.id + '/update', {probe: true}); done++; } catch (e) { last = e.message; }
     }
-    toast('已排队 ' + done + ' 把' + (done < list.length ? '，' + (list.length - done) + ' 把没排上：' + last : '，Mac 会接着测'), done < list.length ? 'bad' : 'good');
+    toast('已排队 ' + done + ' 把' + (done < list.length ? '，' + (list.length - done) + ' 把没排上：' + last : '，服务端会接着测'), done < list.length ? 'bad' : 'good');
   });
 }
 
@@ -3384,7 +3384,7 @@ async function loadGate(quiet) {
 async function sendGate(action, body) {
   try { return await call(DOOR + action, body); } catch (e) {
     if (e.status === 409 && /刷新后(重选|再选)|凭据已变更/.test(e.message)) { e.stale = true; e.message = '刚才有变化，已经重新读了一遍。请看一眼再点。'; }
-    else if (e.offline) e.message = '没连上家里的 Mac，不知道做成没有。连上后先看一眼现在的情况，再决定要不要重点。';
+    else if (e.offline) e.message = '没连上钥匙库服务器，不知道做成没有。连上后先看一眼现在的情况，再决定要不要重点。';
     throw e;
   }
 }
@@ -3401,7 +3401,7 @@ async function stopAll() {
     if (out.stop_confirmed === true) said_('全停下了，总闸已经确认。', 'good');
     else if (out.stop_confirmed === false) said_('停的命令发了，但总闸没有回话，先别当它停住了。请再点一次；还是这样就找技术处理。', 'bad');
     else said_('现在没有接总闸，本来就没有工具在走这里。');
-  } catch (e) { said_(e.offline ? '没连上家里的 Mac，不知道停没停住。连上后马上再点一次。' : '没停成：' + e.message + '请再点一次。', 'bad'); }
+  } catch (e) { said_(e.offline ? '没连上钥匙库服务器，不知道停没停住。连上后马上再点一次。' : '没停成：' + e.message + '请再点一次。', 'bad'); }
   busy.delete('stop');
   await loadGate();
   if (frame) renderBody();
@@ -3420,7 +3420,7 @@ async function reopen() {
     said_('正在查余额、打开网关…'); renderBody();
     await sendGate('switch', {version, enabled: true});
     await readGate();
-    if (gateLive()) said_('打开了。', 'good'); else said_('Mac 说打开了，但现在看还是关着的。等一会儿再看。', 'bad');
+    if (gateLive()) said_('打开了。', 'good'); else said_('服务端已确认开启，但现在看还是关着的。等一会儿再看。', 'bad');
   } catch (e) { said_(e.stale || e.offline ? e.message : '没打开：' + e.message, 'bad'); } finally {
     busy.delete('door');
     await loadGate();
@@ -3432,7 +3432,7 @@ function gatePage() {
   const g = gate;
   if (!g) return [pageTop('聚合网关', h('p', {class: 'said'}, '现在读不到，等一会儿再来看。'), {cls: 'plain'})];
   if (g.locked) return [pageTop('聚合网关', h('p', {class: 'say'}, '要重新登录一次才能看'), {cls: 'plain'}),
-    h('div', {class: 'page-in'}, h('p', {class: 'foot'}, '这里管花钱，只认你在家里 Mac 上亲手打开的登录。'), steps(shell ? ['关掉这个窗口。', '再点一次桌面上的“钥匙库”，会自动登录。'] : ['在家里那台 Mac 上关掉“钥匙库”，再从桌面重新打开。', '点“设置”，再点“给手机扫码登录”。', '用这台手机的相机扫一下。']))];
+    h('div', {class: 'page-in'}, h('p', {class: 'foot'}, '管理网关需要重新确认所有者身份。'), steps(shell ? ['关掉这个窗口。', '再点一次桌面上的“钥匙库”，会自动登录。'] : LOGIN_STEPS))];
   if (autoGate()) return autoPage();
   const live = gateLive(), fault = g.state === 'fault', mine = inGate(), new_ = swapped(), tools = Array.isArray(g.tools) ? g.tools : null;
   const stop = h('button', {class: 'btn stop', disabled: busy.has('stop'), onclick: stopAll}, busy.has('stop') ? [h('i', {class: 'spin'}), '正在停…'] : [icon('stop'), '全部停下']);
@@ -3534,9 +3534,9 @@ function nativeSteps(app, client, token, copyKey) {
   const words = where => 'python3 -B "' + (where || STARTER) + '" ' + client + ' ' + (here ? here[1] : '') + ' ' + pick;
   const paint = () => { line.textContent = words('…/启动.py'); chips.replaceChildren(...list.slice(0, 6).map(m => h('button', {class: 'chip' + (m.name === pick ? ' on' : ''), 'aria-pressed': String(m.name === pick), onclick: () => { pick = m.name; paint(); }}, niceModel(m.name) + '，走 ' + vendorLabel(m.vendor, true)))); };
   paint();
-  return [groupBox('三步接上', '', [h('p', {class: 'foot'}, '在家里这台 Mac 上做。'),
+  return [groupBox('三步接上', '', [h('p', {class: 'foot'}, '请在装有启动脚本的客户端运行；远端网关需先建立同端口 SSH 隧道。'),
     h('ol', {class: 'steps fill'}, h('li', {}, h('div', {}, h('b', {}, '拿好这把钥匙'), h('small', {}, token ? '只显示这一次，关掉就看不到了' : '领的时候给过一次，再也看不到。丢了就撤销，重新领一把'), token || null, copyKey || null)),
-      h('li', {}, h('div', {}, h('b', {}, '在要干活的文件夹里打开“终端”，粘贴这一句'), h('small', {}, '贴好按回车。文件夹太长，下面用 … 代替，复制的是完整的'), !here ? h('p', {class: 'foot'}, 'Mac 还没给出地址，过一会儿再来看。') : [h('button', {class: 'line command', 'aria-label': '复制这一句', onclick: () => copyText(Promise.resolve(words()), '已复制')}, h('span', {class: 'line-text'}, line), glyph('copy')), list.length > 1 ? [h('small', {class: 'which'}, '用哪个模型，选了上面那句会跟着变'), chips] : list.length ? h('small', {class: 'which'}, '用的是 ' + niceModel(pick) + '，走 ' + vendorLabel(list[0].vendor, true)) : null])),
+      h('li', {}, h('div', {}, h('b', {}, '在要干活的文件夹里打开“终端”，粘贴这一句'), h('small', {}, '贴好按回车。文件夹太长，下面用 … 代替，复制的是完整的'), !here ? h('p', {class: 'foot'}, '服务端还没给出地址，过一会儿再来看。') : [h('button', {class: 'line command', 'aria-label': '复制这一句', onclick: () => copyText(Promise.resolve(words()), '已复制')}, h('span', {class: 'line-text'}, line), glyph('copy')), list.length > 1 ? [h('small', {class: 'which'}, '用哪个模型，选了上面那句会跟着变'), chips] : list.length ? h('small', {class: 'which'}, '用的是 ' + niceModel(pick) + '，走 ' + vendorLabel(list[0].vendor, true)) : null])),
       h('li', {}, h('div', {}, h('b', {}, '看到要“网关工具钥匙”，粘贴，再按回车'), h('small', {}, '贴的时候屏幕上什么都不显示，是正常的。先问一句短的，再回这里看花了多少')))),
     list.length ? null : h('p', {class: 'todo'}, live ? '先别急着用：还没有一个模型用 ' + tool.name + ' 的格式试过。试一次要真发一句话，花一点点钱，你点头后技术来试。' : '网关关着，看不到哪个模型试过能用。打开以后再来复制第二步。'),
     list.length && live && !list[0].on ? h('p', {class: 'todo'}, '试通的这几条现在用不了：余额不够、在歇着，或者今天的钱花完了。') : null]),
@@ -3550,7 +3550,7 @@ function fillSteps(app, token, copyKey) {
   const list = autoAddresses(), no = cannotUse(app), models = !token && (modelsOf().length > 0 || (slim() && gate.channel_totals && gate.channel_totals.total > 0));
   return groupBox('怎么填', '', [no ? h('p', {class: 'todo'}, toolName(app) + ' 目前不能直接用：' + no + '。') : null,
     h('p', {class: 'foot'}, app === 'hermes' ? '在终端里输入 hermes model，选“Custom endpoint”，照下面三样填。' : '在工具的设置里新加一个服务商，类型选“OpenAI 兼容”，照下面三样填。'),
-    h('ol', {class: 'steps fill'}, h('li', {}, h('div', {}, h('b', {}, '地址'), h('small', {}, '工具里可能叫“接口地址”“API 地址”或者 Base URL'), list.length ? list.map(addressRow) : h('p', {class: 'foot'}, 'Mac 还没给出地址，过一会儿再来看。'))),
+    h('ol', {class: 'steps fill'}, h('li', {}, h('div', {}, h('b', {}, '地址'), h('small', {}, '工具里可能叫“接口地址”“API 地址”或者 Base URL'), list.length ? list.map(addressRow) : h('p', {class: 'foot'}, '服务端还没给出地址，过一会儿再来看。'))),
       h('li', {}, h('div', {}, h('b', {}, '钥匙'), h('small', {}, token ? '工具里叫 API Key。只显示这一次，关掉就看不到了' : '领的时候给过一次，再也看不到。丢了就撤销，重新领一把'), token || null, copyKey || null)),
       h('li', {}, h('div', {}, h('b', {}, '模型名'), h('small', {}, byChannel() ? '不知道填什么就填 auto，一字不差' : models ? '一字不差地填，从名单里复制' : '一字不差地填。打开网关以后，在“能用的模型”里复制'), byChannel() ? autoRow('auto', !gateLive() || offers('auto')) : null, models ? h('button', {class: 'line', onclick: () => modelSheet()}, h('span', {class: 'line-text'}, byChannel() ? '指定别的模型' : '看能用的模型'), glyph('next')) : null))),
     h('p', {class: 'foot'}, '填好了连不上，把地址最后的 /v1 去掉再试：有的工具会自己加。哪天突然连不上，先回来看地址变了没有。'), gateLive() && !token ? null : h('p', {class: 'foot'}, '网关现在停着，填好以后回来打开才通。')]);
@@ -3561,9 +3561,9 @@ function addressPart(app, fresh) {
   const list = gate.installed === true && Array.isArray(gate.addresses) ? gate.addresses.filter(a => a && typeof a.url === 'string' && /^https?:\/\//.test(a.url)) : [], wants = /claude/.test(app) ? 'anthropic' : 'openai';
   return groupBox('填在哪', '', list.length ? [h('p', {class: 'foot'}, '在 ' + toolName(app) + ' 的设置里，“接口地址”填下面对应的一条，“钥匙”填' + (fresh ? '上面这把。' : '发给它的那把。')),
     list.slice().sort((a, b) => (b.protocol === wants) - (a.protocol === wants)).map(a => ({...a, ...baseOf(a)})).filter((a, i, all) => all.findIndex(b => b.vendor === a.vendor && b.protocol === a.protocol && b.url === a.url) === i).map(a => field(codeName(a.vendor) + '，' + ({openai: 'OpenAI 格式', anthropic: 'Claude 格式'}[a.protocol] || a.protocol || '') + (a.whole ? '，完整地址' : ''), h('span', {class: 'mono'}, a.url), small('复制地址', 'copy', () => copyText(Promise.resolve(a.url), '已复制地址')))),
-    list.some(a => onlyHere(a.url)) ? h('p', {class: 'foot'}, '这个地址只在家里那台 Mac 上有用，手机和别的电脑填了连不上。哪天工具突然连不上，先回来看地址变了没有。') : null,
+    list.some(a => onlyHere(a.url)) ? h('p', {class: 'foot'}, '这是服务器回环地址，远程客户端需使用同端口 SSH 隧道。哪天工具突然连不上，先回来看地址变了没有。') : null,
     gateLive() ? null : h('p', {class: 'foot'}, '网关现在关着，填好也要等你打开才通。')]
-    : h('p', {class: 'foot'}, gateLive() ? 'Mac 还没给出地址，过一会儿再点开看。' : '地址要等网关接上后才有，到时在“聚合网关”里点 ' + toolName(app) + ' 就能看到。'));
+    : h('p', {class: 'foot'}, gateLive() ? '服务端还没给出地址，过一会儿再点开看。' : '地址要等网关接上后才有，到时在“聚合网关”里点 ' + toolName(app) + ' 就能看到。'));
 }
 
 function toolSheet(app) {
@@ -3654,7 +3654,7 @@ const canLook = c => { const x = byId(c.id); return !!x && x.view.state === 'goo
 const HELD = ['in', 'look', 'wait', 'price'];
 // Price lists, one per vendor: one that has run out stops that vendor; one about to is said in time.
 const pricesOf = () => (Array.isArray(gate.price_warnings) ? gate.price_warnings : []).filter(w => w && typeof w.vendor === 'string' && (w.expired || w.vendor !== 'router' || w.refresh_failed)).map(w => ({...w, name: codeName(w.vendor)}));  // OpenRouter's is fetched again every day by the Mac itself
-const priceSay = w => w.expired ? w.name + (w.vendor === 'router' ? ' 的价格还没取到，先不派活。Mac 会自动再取。' : ' 的价格表过期了，先不派活，等技术核对新价格。') : w.vendor === 'router' ? w.name + ' 的新价格没取到，先按上次的算。' : w.name + ' 的价格表' + (w.expires_at > 0 ? ' ' + dayText(dayOf(w.expires_at)) : '快') + '到期，要请技术在那之前核对一次。';
+const priceSay = w => w.expired ? w.name + (w.vendor === 'router' ? ' 的价格还没取到，先不派活。服务端会自动再取。' : ' 的价格表过期了，先不派活，等技术核对新价格。') : w.vendor === 'router' ? w.name + ' 的新价格没取到，先按上次的算。' : w.name + ' 的价格表' + (w.expires_at > 0 ? ' ' + dayText(dayOf(w.expires_at)) : '快') + '到期，要请技术在那之前核对一次。';
 function autoGroups() {
   const official = [], stations = [];
   for (const g of owners ? owners.groups : []) {
@@ -3743,12 +3743,12 @@ function autoPage() {
 
 // What a tool needs to be told: where to go, with which key, and the name of a model.
 const autoAddresses = () => (Array.isArray(gate.addresses) ? gate.addresses : []).filter(a => a && typeof a.url === 'string' && /^https?:\/\//.test(a.url)).map(a => ({...a, ...baseOf(a)}));
-const whereWord = url => onlyHere(url) ? '家里这台 Mac 上的工具，填这个' : '手机和别的电脑，填这个。要连着 Tailscale';
+const whereWord = url => onlyHere(url) ? '本机或已建立 SSH 隧道的工具，填这个' : '手机和别的电脑，填这个。要连着 Tailscale';
 const addressRow = a => h('button', {class: 'line address', 'aria-label': '复制地址 ' + a.url, onclick: () => copyText(Promise.resolve(a.url), '已复制地址')}, h('span', {class: 'line-text'}, h('span', {class: 'mono'}, a.url), h('small', {}, whereWord(a.url))), glyph('copy'));
 const makersWord = list => { const names = FAMOUS.filter(n => list.some(m => m.maker === n)); return names.length ? names.slice(0, 3).join('、') + (names.length > 3 ? ' 等' : '') : '点开复制名字'; };
 function usePart() {
   const list = autoAddresses(), models = modelsOf(), untried = slim() && gate.channel_totals && gate.channel_totals.total > 0;
-  return h('section', {class: 'part'}, secHead('填到工具里', list.length ? '点一下就复制' : ''), list.length ? list.map(addressRow) : h('p', {class: 'none'}, 'Mac 还没给出地址，过一会儿再来看。'), autoRows(),
+  return h('section', {class: 'part'}, secHead('填到工具里', list.length ? '点一下就复制' : ''), list.length ? list.map(addressRow) : h('p', {class: 'none'}, '服务端还没给出地址，过一会儿再来看。'), autoRows(),
     models.length || untried ? h('button', {class: 'line', onclick: () => modelSheet()}, h('span', {class: 'line-text'}, h('b', {}, byChannel() ? '指定一个模型' : '能用的模型'), h('small', {}, models.length ? makersWord(models) : '点开看有哪些')), h('span', {class: 'line-value faint'}, byChannel() ? triedOf(models).length + ' 个试过' : models.filter(m => m.on).length + ' 个'), glyph('next'))
       : gate.models && typeof gate.models === 'object' ? h('div', {class: 'line'}, h('span', {class: 'line-text'}, h('b', {}, '能用的模型'), h('small', {}, gateLive() ? '现在一个都没有：钥匙都在歇着，或者今天的钱花完了' : '打开网关以后，这里会列出来'))) : null,
     h('div', {class: 'door-do'}, h('button', {class: 'btn' + (liveTools().length ? ' soft' : ''), onclick: () => newTool()}, icon('key'), '给工具领一把钥匙')));
@@ -3883,7 +3883,7 @@ function modelSheet(was) {
   const more = h('div', {class: 'late'});
   const fetchAll = async () => {
     late = 'wait'; show();
-    try { await readRoll(); late = ''; groups = modelGroups(roll); all = groups.flatMap(g => g.list); } catch (e) { late = e.offline ? '没连上家里的 Mac，全部名单没取到。' : '全部名单没取到，先列' + (roll ? '刚才取到的。' : '试过的。'); }
+    try { await readRoll(); late = ''; groups = modelGroups(roll); all = groups.flatMap(g => g.list); } catch (e) { late = e.offline ? '没连上钥匙库服务器，全部名单没取到。' : '全部名单没取到，先列' + (roll ? '刚才取到的。' : '试过的。'); }
     if (list.isConnected) show();
   };
   const show = () => {
@@ -3957,7 +3957,7 @@ async function awsOff() {
     await readGate(true);
     await sendGate('bedrock/check', {version: gate.version, enabled: false});
     said_('AWS 关掉了。' + (live ? '网关也先全部停下了，别的工具还要用，就点“重新打开”。' : ''), 'good');
-  } catch (e) { said_(e.offline ? '没连上家里的 Mac，不知道关掉没有。连上后马上再点一次。' : e.stale ? '刚才有变化，AWS 还没关成，请再点一次。' : 'AWS 没关成：' + awsWhy(e.message), 'bad'); }
+  } catch (e) { said_(e.offline ? '没连上钥匙库服务器，不知道关掉没有。连上后马上再点一次。' : e.stale ? '刚才有变化，AWS 还没关成，请再点一次。' : 'AWS 没关成：' + awsWhy(e.message), 'bad'); }
   busy.delete('own'); busy.delete('aws-off');
   await loadGate();
   if (frame) { renderBody(); if (pushed && pushed.gate) frame.scroll.scrollTop = 0; }
@@ -4008,7 +4008,7 @@ function awsSheet(kept = {}) {
   const fact = (name, text) => h('div', {class: 'line fact'}, h('span', {class: 'state-icon p-arrears', 'aria-hidden': 'true'}, h('b', {}, '!')), h('span', {class: 'line-text'}, h('b', {}, name), h('small', {}, text)));
   const fresh = modal.dataset.view !== 'aws';
   present(modal, 'aws', on ? '换 AWS' : '打开 AWS', {left: h('button', {class: 'tool', onclick: closeModal}, '取消')}, [note,
-    groupBox('先看清楚', '', [fact('AWS 是先用后付，没有余额兜底', '花多少记在 AWS 账单上，之后从你的卡里扣。从这里走的，每天最多 ' + max + '，到了就停；在别处用这把钥匙花的，这里管不到。'), fact('用之前确认出口在美国', '这几个型号只走 AWS 的美国线路。先看一眼家里 Mac 上网的出口是不是美国，不是就先别开。')]),
+    groupBox('先看清楚', '', [fact('AWS 是先用后付，没有余额兜底', '花多少记在 AWS 账单上，之后从你的卡里扣。从这里走的，每天最多 ' + max + '，到了就停；在别处用这把钥匙花的，这里管不到。'), fact('用之前确认出口在美国', '这几个型号只走 AWS 的美国线路。先看一眼服务器的网络出口是不是美国，不是就先别开。')]),
     groupBox('用哪把', '', keyBox), groupBox('用哪个模型', '一次只能开一个', modelBox), Array.isArray(b.models) ? groupBox('以前试成过吗', '', pastBox) : null,
     h('p', {class: 'foot'}, (live ? '网关会先全部停下，弄好以后要你亲手重新打开。' : '') + '会先跟 AWS 核对开没开通，这一步不发对话。最多开 24 小时，到点自己关。'), go], closeModal, fresh);
   if (kept.note) note.scrollIntoView({block: 'nearest'});
@@ -4152,7 +4152,7 @@ async function saveOwn() {
   } catch (e) {
     const no = refused(e.rejected);
     turnedHead = no > 1 ? '这 ' + no + ' 把都没放进去：' : '这把没放进去：';
-    said_(no ? turnedHead.replace('：', '，原因写在“哪些是我的账号”里。') : e.stale ? '有钥匙刚变过，这次没存。勾的都还在，看一眼再点一次。' : e.offline ? '没连上家里的 Mac，不知道存没存。连上后看一眼勾选对不对。' : '这次没存：' + whyWord(e.message) + '。', 'bad');
+    said_(no ? turnedHead.replace('：', '，原因写在“哪些是我的账号”里。') : e.stale ? '有钥匙刚变过，这次没存。勾的都还在，看一眼再点一次。' : e.offline ? '没连上钥匙库服务器，不知道存没存。连上后看一眼勾选对不对。' : '这次没存：' + whyWord(e.message) + '。', 'bad');
     if (!no) asked.clear();
   }
   // What went in is done with. What may work in a while stays ticked for another tap; the rest does not.
@@ -4197,7 +4197,7 @@ function ownersPage() {
       open.map(g => {
         const x = vendorLabel(g.vendor, true), all = g.can.every(wanted), picked = g.can.filter(wanted), sums = new Set(picked.filter(c => c.eligible).map(balanceOf));
         return h('section', {class: 'part by-vendor'}, h('h2', {}, h('span', {class: 'vendor-head'}, vendorMark(g.vendor), h('span', {}, x)), g.can.length > 1 ? h('button', {class: 'aside', disabled: busy.has('own'), onclick: () => tickAll(g.can)}, all ? '整家取消' : '整家勾上') : null),
-          g.can.map(ownRow), gateLive() && waitingIn({...g, items: g.can}) ? h('p', {class: 'foot usage-notice'}, '放进来的现在有 ' + waitingIn({...g, items: g.can}) + ' 把暂停着。Mac 会自动再查，好了接着用。') : null, priceOld() && g.vendor === priceName() ? h('p', {class: 'foot usage-notice'}, priceNote()) : null, blindNote(g) ? h('p', {class: 'foot'}, blindNote(g)) : sums.size > 1 ? h('p', {class: 'foot usage-notice'}, '勾的这几把余额不一样，可能不是同一个账号。现在一家只能放同一个账号的，混着放会打不开。') : null,
+          g.can.map(ownRow), gateLive() && waitingIn({...g, items: g.can}) ? h('p', {class: 'foot usage-notice'}, '放进来的现在有 ' + waitingIn({...g, items: g.can}) + ' 把暂停着。服务端会自动再查，好了接着用。') : null, priceOld() && g.vendor === priceName() ? h('p', {class: 'foot usage-notice'}, priceNote()) : null, blindNote(g) ? h('p', {class: 'foot'}, blindNote(g)) : sums.size > 1 ? h('p', {class: 'foot usage-notice'}, '勾的这几把余额不一样，可能不是同一个账号。现在一家只能放同一个账号的，混着放会打不开。') : null,
           g.not.length ? foldOf(g, (on, run) => h('button', {class: 'more-toggle', 'aria-expanded': String(on), onclick: run}, h('span', {}, '另外 ' + g.not.length + ' 把不能勾'), glyph('next')), g.not) : null);
       }),
       can ? null : h('p', {class: 'none'}, '现在没有能勾的。'),
@@ -4231,8 +4231,8 @@ async function login(code) {
   await load();
 }
 
-const LOGIN_STEPS = ['走到家里那台 Mac 前，打开桌面上的“钥匙库”。', '点“设置”，再点“给手机扫码登录”。', '用手机相机扫屏幕上的二维码；或者把那 8 个数字填到下面。'];
-const OFFLINE_STEPS = ['确认 Mac 已开机并且钥匙库服务正在运行。', '手机请先连接内网、Tailscale 或已配置的 Loon。', '确认地址无误后，回到这里点“重试”。'];
+const LOGIN_STEPS = ['Docker：在服务器的项目目录运行 docker compose exec vault python -B linux_vault.py login。', 'Mac：从桌面打开钥匙库，进入「设置 → 给手机扫码登录」。', '填入 8 位一次性登录码，或用已配对设备提供的二维码登录。'];
+const OFFLINE_STEPS = ['确认服务器在线、钥匙库服务正在运行。', '确认内网、Tailscale 或 SSH 隧道已连接。', '确认地址无误后，回到这里点“重试”。'];
 const steps = list => h('ol', {class: 'steps'}, list.map(t => h('li', {}, t)));
 
 function openHelp() {
@@ -4266,7 +4266,7 @@ function showLogin(message) {
 function showOffline(e) {
   frame = null;
   const retry = h('button', {class: 'btn', onclick: () => start()}, '重试');
-  outside('cut', [h('span', {class: 'cut-icon'}, icon('offline')), h('p', {class: 'big-word'}, e.offline ? '连不上家里的 Mac' : '打不开'), h('p', {class: 'said'}, e.offline ? '钥匙都还在，只是现在读不到。' : e.message)],
+  outside('cut', [h('span', {class: 'cut-icon'}, icon('offline')), h('p', {class: 'big-word'}, e.offline ? '连不上钥匙库服务器' : '打不开'), h('p', {class: 'said'}, e.offline ? '钥匙都还在，只是现在读不到。' : e.message)],
     [e.offline ? shell ? h('p', {class: 'foot'}, '钥匙库的服务没有回应。把这台 Mac 重启一下，再打开钥匙库。') : steps(OFFLINE_STEPS) : null, retry]);
 }
 

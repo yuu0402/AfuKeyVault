@@ -1,0 +1,45 @@
+name: afukeyvault
+x-runtime: &runtime
+  build: .
+  user: "10001:10001"
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  pids_limit: 192
+  tmpfs:
+    - /tmp:rw,noexec,nosuid,nodev,size=64m,mode=1777
+  ulimits:
+    core: 0
+
+services:
+  bootstrap:
+    <<: *runtime
+    command: ["bootstrap"]
+    network_mode: none
+    volumes:
+      - state:/state
+      - keys:/keys
+  vault:
+    <<: *runtime
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    # Linux host loopback only; no wildcard listener or Docker port publication.
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      AFU_TAIL_URL: "${AFU_TAIL_URL:-}"
+      AFU_GATEWAY: "${AFU_GATEWAY:-0}"
+      AFU_EXTRA_DENY: "${AFU_EXTRA_DENY:-}"
+    volumes:
+      - state:/state
+      - keys:/keys:ro
+    healthcheck:
+      test: ["CMD", "python", "-B", "linux_vault.py", "health"]
+      interval: 15s
+      start_period: 10s
+      timeout: 6s
+      retries: 4
+volumes:
+  state:
+  keys:

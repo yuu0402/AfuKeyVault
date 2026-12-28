@@ -36,6 +36,8 @@ __pycache__/
 *.toml
 *.yaml
 *.yml
+!/compose.yaml
+!/.github/workflows/linux.yml
 *.conf
 *.json
 !/verdict_rules.json

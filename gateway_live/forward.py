@@ -40,9 +40,9 @@ def request(c,path,body,key):
 
 
 def tls(api,host):
-    from vault_upstream import DiodosHTTPS, proxy_dns_guard
+    from vault_upstream import provider_https, proxy_dns_guard
     proxy_dns_guard(host,socket.getaddrinfo)
-    conn=DiodosHTTPS(host,api.proxy(),time.monotonic()+300)
+    conn=provider_https(host,api.proxy(),time.monotonic()+300)
     try: conn.connect(); conn.sock.settimeout(300)
     except Exception:
         conn.close(); raise
@@ -145,6 +145,13 @@ class Front(Handler):
                 self.route=t; body=t['options'][0][0]
             except Refused: raise
             except Exception: raise Refused(400,'请检查 Chat Completions 参数、消息格式及请求大小（最多 48 MiB）。')
+            if rt.embedded:
+                # The Linux listener invokes the same guarded adapter without a Darwin subprocess.
+                self.confirm(t)
+                t['streaming']=bool(body.get('stream'))
+                Adapter.dispatch(self,rt,s,t)
+                t['complete']=True
+                return
             with s.lock:
                 self.confirm(t); s.tickets[ticket]=t
             stub=dict(model='deepseek-flash',max_tokens=body['max_tokens'],stream=body.get('stream',False),messages=[dict(role='user',content=ticket)])
@@ -167,7 +174,7 @@ class Front(Handler):
         except Refused as e: self.reject(e)
         except Exception: self.reject(Refused(502,'转发失败，未自动重发。'))
         finally:
-            if t.get('streaming') and not t.get('complete'):
+            if t.get('streaming') and t.get('accepted') and not t.get('complete'):
                 error=dict(error=dict(message='输出中断，回答不完整，未重发；用量未知按上界记账。',type='incomplete_stream',code=502))
                 with contextlib.suppress(OSError):
                     if t.get('native')=='responses':
@@ -200,7 +207,7 @@ class Adapter(Handler):
     def dispatch(self,rt,s,t):
         errors=[]
         for b,p in t['options']:
-            try: return self.attempt(rt,s,t,b,p)
+            try: return Adapter.attempt(self,rt,s,t,b,p)
             except Refused as e:
                 if self.sent or t.get('accepted') or t.get('cancel'): raise
                 errors.append(e)
@@ -361,15 +368,20 @@ class Runtime(contextlib.ExitStack):
         self.internal=data['key']; return proc
 
 
-def start(api,folder,address=None,index=0,port=18876,connect=tls):
+def start(api,folder,address=None,index=0,port=18876,connect=tls,*,embedded=False,refresh_prices=True):
     with Runtime() as rt:
-        book=Book(folder.parent/'.gateway-ledger.db'); rt.callback(book.close)
+        rt.embedded=embedded
+        if embedded: check(address is None and index==0)
+        book=Book(folder/'gateway.db' if embedded else folder.parent/'.gateway-ledger.db')
+        rt.callback(book.close)
         rt.connect=(lambda host:tls(api,host)) if connect is tls else connect
-        up=rt.listen(HOST,0,Adapter)[1]
-        proc=rt.boot(folder,up)
+        proc=None
+        if not embedded:
+            up=rt.listen(HOST,0,Adapter)[1]
+            proc=rt.boot(folder,up)
         addresses=[rt.listen(HOST,port,Front)]
         if address: check(index>0); addresses.append(rt.listen(address,port,Front,index))
-        s=rt.session=Session(api,book,addresses); s.proc=proc
+        s=rt.session=Session(api,book,addresses); s.proc=proc; s.embedded=embedded
         if s.path.is_socket():
             st=s.path.lstat(); check(stat.S_ISSOCK(st.st_mode) and st.st_uid==os.getuid())
             with socket.socket(socket.AF_UNIX) as sock:
@@ -378,7 +390,8 @@ def start(api,folder,address=None,index=0,port=18876,connect=tls):
             s.path.unlink()
         rt.enter_context(s)
         import probe; probe.listen(rt)
-        if connect is tls: threading.Thread(target=s.catalog.run,args=(s,rt.connect),daemon=True).start()
-        marker=folder/'ready'; marker.write_text(str(os.getpid())); rt.callback(marker.unlink,missing_ok=True)
+        if refresh_prices and connect is tls: threading.Thread(target=s.catalog.run,args=(s,rt.connect),daemon=True).start()
+        if not embedded:
+            marker=folder/'ready'; marker.write_text(str(os.getpid())); rt.callback(marker.unlink,missing_ok=True)
         final=rt.pop_all(); rt.close=final.close
         return rt

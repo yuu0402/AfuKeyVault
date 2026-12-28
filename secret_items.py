@@ -19,7 +19,7 @@ from urllib.parse import quote, urlsplit
 
 from vault import HttpError, require_device
 from vault_data import MAX_ITEMS, PublicFields, label
-from vault_upstream import DiodosHTTPS
+from vault_upstream import provider_https
 
 KINDS = tuple(at.TITLES)
 EVERY = 86400          # a clean success is checked again a day later
@@ -487,7 +487,7 @@ def https(proxy):
     def fetch(host, method, path, headers, body):
         at_home(headers.get("Authorization", "").split(" ")[-1], host)
         try:
-            conn = DiodosHTTPS(host, proxy(), time.monotonic() + 15)
+            conn = provider_https(host, proxy(), time.monotonic() + 15)
             conn.connect()
         except Exception as exc:
             error = OSError("connect")

@@ -158,6 +158,7 @@ class Session(gw.LabSession):
         self.until = 0
         self.last = ''
         self.proc = None
+        self.embedded = False
         self.refreshing={}; self.cutoffs={}; self.workers=threading.BoundedSemaphore(4)
         with book.db as db:
             db.execute('CREATE TABLE IF NOT EXISTS rejected(fp TEXT PRIMARY KEY, code INTEGER, proof TEXT)')
@@ -209,7 +210,8 @@ class Session(gw.LabSession):
 
     def live(self):
         return (self.running.is_set() and time.monotonic()<self.until
-                and self.proc is not None and self.proc.poll() is None and not self.done.is_set())
+                and (self.embedded or (self.proc is not None and self.proc.poll() is None))
+                and not self.done.is_set())
 
     def stop(self):
         with self.lock:

@@ -18,7 +18,7 @@ import subprocess
 import time
 
 from vault_data import MODEL, VaultError, base_url, model_status, strict_json
-from vault_upstream import BODY_MAX, DiodosHTTPS, model_result, proxy_dns_guard, remaining
+from vault_upstream import BODY_MAX, provider_https, model_result, proxy_dns_guard, remaining
 from v5_state import (DOMESTIC, PERPLEXITY_PATHS, perplexity_cause, api_prefix, chat_route, official as platform_for, testable, blank_probe, blank_quota, canon, now,
                       protocol, site, stamp, relay, archive_series, obsolete)
 
@@ -232,7 +232,7 @@ class HTTPS:
             headers.pop("x-api-key", None)
         guard.check()
         proxy_dns_guard(host, socket.getaddrinfo)
-        conn = DiodosHTTPS(host, self.proxy(), guard.deadline)
+        conn = provider_https(host, self.proxy(), guard.deadline)
         try:
             guard.check()
             conn.connect()

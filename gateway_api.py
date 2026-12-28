@@ -553,6 +553,7 @@ def handle(api, auth, action, body=None):
                 if action == 'status' and body is None:
                     import tg_status
                     result['telegram'] = tg_status.state(api)
+                    result['ledger_week'] = tg_status.week(session, tg_status.local_time().date())
                 return result
         if body is None:
             if action == 'candidates':

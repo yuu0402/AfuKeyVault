@@ -27,7 +27,7 @@ class MonitorTests(unittest.TestCase):
             token = '12345:'+'x'*35
             p.write_text(json.dumps(dict(token=token, user_id=42)))
             p.chmod(0o600)
-            self.assertEqual(tg.config(p), (token, 42))
+            self.assertEqual(tg.config(p), (token, 42, None))
             link = p.with_name('link')
             link.symlink_to(p)
             with self.assertRaises(OSError):

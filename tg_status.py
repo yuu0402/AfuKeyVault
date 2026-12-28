@@ -1,4 +1,6 @@
 """Optional outbound-only gateway monitor. No vault reads or control operations."""
+from datetime import datetime, timedelta, timezone
+import sqlite3
 import http.client
 import json
 import os
@@ -20,11 +22,13 @@ def config(path):
                 or stat.S_IMODE(st.st_mode) not in (0o400, 0o600) or st.st_size > 2048):
             raise ValueError
         doc = json.loads(f.read(2049))
-    if (set(doc) != {'token', 'user_id'} or type(doc['user_id']) is not int
+    if (not isinstance(doc, dict) or set(doc)-{'daily_hour'} != {'token', 'user_id'}
+            or ('daily_hour' in doc and (type(doc['daily_hour']) is not int or not 0 <= doc['daily_hour'] <= 23))
+            or type(doc['user_id']) is not int or not isinstance(doc['token'], str)
             or not 0 < doc['user_id'] < 2**52
             or not re.fullmatch(r'[1-9]\d{4,15}:[a-zA-Z0-9_-]{30,128}', doc['token'], re.ASCII)):
         raise ValueError
-    return doc['token'], doc['user_id']
+    return doc['token'], doc['user_id'], doc.get('daily_hour')
 
 
 class Failure(Exception):
@@ -51,6 +55,64 @@ def call(token, method, payload):
         c.close()
 
 
+BEIJING = timezone(timedelta(hours=8))
+POOLS = {'USD': 'USD', 'CNY:deepseek': 'CNY'}
+PHASES = ('actual', 'estimated', 'held')
+
+
+def local_time():
+    return datetime.fromtimestamp(time.time(), BEIJING)
+
+
+def week(session, today):
+    """Seven calendar days of local ledger entries. Never select identities or prompt text."""
+    if session is None:
+        return None
+    dates = [(today-timedelta(days=i)).isoformat() for i in range(6, -1, -1)]
+    data = {day: {} for day in dates}
+    try:
+        with session.lock:
+            rows = session.book.db.execute(
+                'SELECT day,pool,phase,sum(amount) FROM cost WHERE day BETWEEN ? AND ? '
+                'GROUP BY day,pool,phase', (dates[0], dates[-1])).fetchall()
+        for day, pool, phase, value in rows:
+            if (day not in data or pool not in POOLS or phase not in PHASES
+                    or type(value) is not int or value < 0):
+                return None
+            vals = data[day].setdefault(POOLS[pool], dict.fromkeys(PHASES, 0))
+            vals[phase] = value
+    except (sqlite3.Error, AttributeError):
+        return None
+    return data
+
+
+def amount(value):
+    return '%d.%06d' % divmod(value, 1000000)
+
+
+def digest(history, yesterday=False):
+    if not history:
+        return '网关账本暂不可读，无法统计。'
+    days = list(history.items())
+    if yesterday:
+        days = days[-2:-1]
+    lines = [('昨日' if yesterday else '近 7 日（含今天）')+'网关账本 · 北京时间']
+    totals = {}
+    for day, groups in days:
+        entries = []
+        for currency, values in groups.items():
+            sums = totals.setdefault(currency, dict.fromkeys(PHASES, 0))
+            for k in PHASES:
+                sums[k] += values[k]
+            entries.append(currency+' '+amount(sum(values.values())))
+        lines.append(day+'  '+(' · '.join(entries) or '无记录'))
+    for currency, values in totals.items():
+        lines.append('%s 合计：已计量 %s · 估算 %s · 预占 %s' %
+                     (currency, *(amount(values[k]) for k in PHASES)))
+    lines.append('每日占用含估算与预占，不是厂商账单。')
+    return '\n'.join(lines)
+
+
 def snapshot(session):
     if session is None:
         return ('off',), '聚合网关：未启用', '网关未启用，无法读取今日账本。'
@@ -65,7 +127,7 @@ def snapshot(session):
     text = '聚合网关：%s\n运行中工具授权 %d · 待结算 %d' % (status[state], tools, int(report['pending']))
     lines = ['今日网关账本（北京时间；不是厂商余额）']
     levels = []
-    for pool, unit in [('USD', 'USD'), ('CNY:deepseek', 'CNY')]:
+    for pool, unit in POOLS.items():
         if pool not in limits:
             continue
         rows = [x for x in report['today'] if x['pool'] == pool]
@@ -80,7 +142,7 @@ def snapshot(session):
     return (state, *levels), text, '\n'.join(lines)
 
 
-HELP = '/status 网关状态\n/today 今日账本\n只读，不接收钥匙。请在内网页面管理。'
+HELP = '/status 网关状态\n/today 今日账本\n/yesterday 昨日汇总\n/week 近七日趋势\n只读，不接收钥匙。请在内网页面管理。'
 
 
 def command(update, user, now):
@@ -91,12 +153,14 @@ def command(update, user, now):
             or msg.get('via_bot') or not 0 <= now-msg.get('date', 0) <= 90):
         return None
     text = msg.get('text')
-    return text if text in ('/start', '/help', '/status', '/today') else None
+    return text if text in ('/start', '/help', '/status', '/today', '/yesterday', '/week') else None
 
 
 class Monitor:
-    def __init__(self, token, user, session, stop):
+    def __init__(self, token, user, session, stop, daily_hour=None):
         self.token, self.user, self.session, self.stop = token, user, session, stop
+        self.daily_hour = daily_hour
+        self.last_tick = local_time()
         self.offset, self.previous = None, None
         self.state = 'starting'
         self.last_reply = self.last_alert = -float('inf')
@@ -122,17 +186,27 @@ class Monitor:
         now = time.monotonic()
         changed = self.previous is not None and key != self.previous
         alert = changed and now-self.last_alert >= 60
-        if reply:
+        clock = local_time()
+        # An opt-in transition, not a startup catch-up. A restart in the hour does not resend.
+        daily = (self.session is not None and clock.hour == self.daily_hour and
+                 self.last_tick < clock.replace(minute=0, second=0, microsecond=0))
+        if reply or daily or alert:
             if now-self.last_reply < 1 and self.stop.wait(1-(now-self.last_reply)):
                 return
-            body = {'/today': costs, '/status': status}.get(reply, HELP)
+            parts = []
+            if daily or reply in ('/week', '/yesterday'):
+                history = week(self.session, clock.date())
+                if reply == '/week':
+                    parts.append(digest(history))
+                if daily or reply == '/yesterday':
+                    parts.append(digest(history, yesterday=True))
+            if reply and reply not in ('/week', '/yesterday'):
+                parts.append({'/today': costs, '/status': status}.get(reply, HELP))
             if alert and reply != '/status':
-                body += '\n'+status
-            self.send(body)
+                parts.append('状态变化\n'+status)
+            self.send('\n\n'.join(parts))
             self.last_reply = time.monotonic()
-        elif alert:
-            self.send('状态变化\n'+status)
-            self.last_reply = now
+        self.last_tick = max(self.last_tick, clock)
         if alert or self.previous is None:
             self.previous = key
             self.last_alert = now if alert else self.last_alert
@@ -156,8 +230,8 @@ def start(api, folder):
     api.telegram = None
     api.telegram_invalid = False
     try:
-        token, user = config(folder/'telegram.json')
-        monitor = Monitor(token, user, getattr(api.store, 'gateway_session', None), api.stop)
+        token, user, hour = config(folder/'telegram.json')
+        monitor = Monitor(token, user, getattr(api.store, 'gateway_session', None), api.stop, hour)
         threading.Thread(target=monitor.run, name='tg-status', daemon=True).start()
         api.telegram = monitor
     except FileNotFoundError:

@@ -234,6 +234,19 @@ with sync_playwright() as pw:
           el.remove(); return ok;
         }""")
         print('PASS',width,'px: gateway readiness and private bot state')
+        assert js("""() => {
+          const entries=Object.fromEntries(Array.from({length:7}, (_,i)=>['2026-12-2'+i,{}]));
+          entries['2026-12-21']={USD:{actual:10000,estimated:300,held:4}, CNY:{actual:20000,estimated:0,held:0}};
+          entries['2026-12-22']={USD:{actual:500,estimated:200,held:0}};
+          const g={ledger_week:entries}, el=ledgerWeek(g);
+          document.querySelector('.front-col').append(el); el.open=true;
+          const ok=el.scrollWidth<=el.clientWidth+1 && el.textContent.includes('USD 已计量 0.010500') &&
+            el.textContent.includes('CNY 已计量 0.020000') && el.textContent.includes('估算 0.000500') &&
+            el.textContent.includes('预占 0.000004') && el.textContent.includes('无记录') &&
+            !ledgerWeek({...g,unread:true}) && ledgerWeek({ledger_week:null}).textContent.includes('不可读');
+          el.remove(); return ok;
+        }""")
+        print('PASS',width,'px: seven-day owner ledger')
         z=loc('.front .quick-keys').inner_text()
         assert '用完' not in z and all(x in z for x in ['查询积分 0','扫描积分 3','解锁次数 2']),z
         info=loc('.front .signins').inner_text()

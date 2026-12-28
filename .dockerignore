@@ -10,6 +10,8 @@
 !gateway_api.py
 !tg_status.py
 !tests/test_gateway_bot.py
+!tests/test_ledger_week.py
+!tests/test_gateway_resilience.py
 !gateway_live/awswire.py
 !gateway_live/bedrock.py
 !gateway_live/channels.py

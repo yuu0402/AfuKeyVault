@@ -118,7 +118,10 @@ class LinuxVault(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertIn("items", data)
             self.assertEqual(request(port, "/api/pair", {}, **auth)[0], 409)
-            self.assertEqual(request(port, "/v5/gateway/status", **auth)[0], 200)
+            status, owner, _ = request(port, "/v5/gateway/status", **auth)
+            self.assertEqual(status, 200)
+            self.assertEqual(len(owner['ledger_week']), 7)
+            self.assertTrue(all(not row for row in owner['ledger_week'].values()))
             gw = self.store.gateway_session
             self.assertFalse(gw.live())
             self.assertTrue(gw.embedded)

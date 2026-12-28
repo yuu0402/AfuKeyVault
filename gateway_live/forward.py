@@ -155,8 +155,9 @@ class Front(Handler):
             with s.lock:
                 self.confirm(t); s.tickets[ticket]=t
             stub=dict(model='deepseek-flash',max_tokens=body['max_tokens'],stream=body.get('stream',False),messages=[dict(role='user',content=ticket)])
-            with contextlib.closing(client.HTTPConnection(HOST,rt.port,timeout=320)) as c:
+            with contextlib.closing(client.HTTPConnection(HOST,rt.port,timeout=320)) as c, contextlib.ExitStack() as responses:
                 r=request(c,PATH,stub,rt.internal)
+                responses.callback(r.close)
                 if 'error' in t: raise t['error']
                 check(r.status==200 and t.get('accepted'))
                 self.confirm(t)
@@ -236,7 +237,7 @@ class Adapter(Handler):
                 except OSError:
                     actual=0
                     continue  # No request bytes submitted; retry only before dispatch.
-                with contextlib.closing(conn) as c:
+                with contextlib.closing(conn) as c, contextlib.ExitStack() as responses:
                     self.confirm(t)
                     with s.lock:
                         if not s.catalog.valid(model,time.time()) or s.catalog.models[model]!=p['spec']: raise Refused(503,'价表变更或过期。')
@@ -267,6 +268,8 @@ class Adapter(Handler):
                     else:
                         if r['vendor'] in ('Groq','OpenAI'): outbound['max_completion_tokens']=outbound.pop('max_tokens')
                         u=request(c,prefix+'/chat/completions',outbound,r['key'])
+                    # Connection-close replies may own the socket even after c.close().
+                    responses.callback(u.close)
                     code=u.status
                     if p.get('count') and code in (404,405,501):
                         actual=0; code=200; estimate(); return

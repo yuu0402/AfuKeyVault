@@ -3563,6 +3563,31 @@ async function reopen() {
   }
 }
 
+function ledgerWeek(g) {
+  if (g.unread || !('ledger_week' in g)) return null;
+  const days = Object.entries(g.ledger_week || {}).sort(([a], [b]) => a.localeCompare(b));
+  if (days.length !== 7) return h('p', {class:'foot'}, '近七日账本暂不可读');
+  const totals = {}, fmt = v => (v / 1e6).toFixed(6);
+  const rows = days.map(([d, groups]) => {
+    const values = [];
+    for (const unit of ['USD', 'CNY']) {
+      const x = groups[unit];
+      if (!x) continue;
+      const t = totals[unit] || (totals[unit] = {actual:0, estimated:0, held:0});
+      for (const k of ['actual','estimated','held']) t[k] += x[k];
+      values.push(unit + ' ' + fmt(x.actual + x.estimated + x.held));
+    }
+    return h('div', {class:'line'}, h('span', {class:'line-text'}, h('b', {}, d),
+      h('small', {}, values.join(' · ') || '无记录')));
+  });
+  return h('details', {class:'part'}, h('summary', {class:'foot'}, '近七日网关账本 · 含今天'),
+    h('p', {class:'foot'}, '北京时间。每日占用含估算和预占，不是厂商账单。'),
+    Object.entries(totals).map(([unit,t]) => h('div', {class:'line'}, h('span', {class:'line-text'},
+      h('b', {}, unit + ' 已计量 ' + fmt(t.actual)),
+      h('small', {}, '估算 ' + fmt(t.estimated) + ' · 预占 ' + fmt(t.held))))),
+    rows.reverse());
+}
+
 function gatewayCheck(g) {
   const bot = {off:'未启用', starting:'正在连接', online:'轮询正常', invalid:'配置或文件权限不正确',
     auth:'请核对 Bot Token', blocked:'请先私聊 Bot 并发送 /start', conflict:'检查 Webhook 或重复进程',
@@ -3580,7 +3605,7 @@ function gatewayCheck(g) {
   return h('section', {class:'part'}, secHead('接入自检', '不调用模型'),
     row(verdict, '已发工具钥匙 ' + n + (ready && c ? ' · 渠道 ' + c.total + ' · 有测试记录 ' + c.tested + '（含失败）' : '')),
     ready && c ? row('模型入口 ' + models + ' 个（含别名）', '用工具钥匙请求 GET /v1/models 核对清单。发送对话才可能计费。') : null,
-    row('Telegram Bot · ' + (bot[g.telegram] || '未知'), g.telegram === 'online' ? '私聊 /status 查状态，/today 查今日网关账本' : '仅私聊，配置见 README。不接收钥匙。'),
+    row('Telegram Bot · ' + (bot[g.telegram] || '未知'), g.telegram === 'online' ? '私聊 /status 查状态，/today 查今日，/yesterday 查昨日，/week 查趋势' : '仅私聊，配置见 README。不接收钥匙。'),
     h('div', {class:'door-do'}, h('button', {class:'btn soft', onclick: async e => {
       const button = e.currentTarget;
       button.disabled = true; button.textContent = '正在复查…';
@@ -3897,7 +3922,7 @@ function autoPage() {
     h('div', {class: 'page-in two'}, h('div', {class: 'front-col'}, saidBox(), askCount() && !wide.matches ? h('button', {class: 'part ask-line', onclick: () => { const at = frame.body.querySelector('.asking'); if (at) at.scrollIntoView({block: 'center', behavior: 'smooth'}); }}, h('span', {}, '有 ' + askCount() + ' 把等你确认是不是自己的'), glyph('next')) : null,
       g.price_expired === true ? h('p', {class: 'door-said bad', role: 'status'}, '价格需要重新核对，已经停止派活。技术核对完就恢复。') : null,
       g.unread ? h('p', {class: 'door-said bad', role: 'alert'}, '现在读不到最新情况，下面是刚才看到的。') : null,
-      gatewayCheck(g), usePart(), spentPart(), toolsPart(Array.isArray(g.tools) && g.tools.length ? g.tools : null), wide.matches ? null : awsPart(), channelPart(), last),
+      gatewayCheck(g), ledgerWeek(g), usePart(), spentPart(), toolsPart(Array.isArray(g.tools) && g.tools.length ? g.tools : null), wide.matches ? null : awsPart(), channelPart(), last),
     h('div', {class: 'front-col'}, askPart(), autoPart(), wide.matches ? awsPart() : null, stationPart()))];
 }
 

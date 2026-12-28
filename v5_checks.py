@@ -19,7 +19,8 @@ import time
 
 from vault_data import MODEL, VaultError, base_url, model_status, strict_json
 from vault_upstream import BODY_MAX, provider_https, model_result, proxy_dns_guard, remaining
-from v5_state import (ark_plan, DOMESTIC, PERPLEXITY_PATHS, perplexity_cause, api_prefix, chat_route, official as platform_for, testable, blank_probe, blank_quota, canon, now,
+import usage_sources
+from v5_state import (usage_only, DOMESTIC, PERPLEXITY_PATHS, perplexity_cause, api_prefix, chat_route, official as platform_for, testable, blank_probe, blank_quota, canon, now,
                       protocol, site, stamp, relay, archive_series, obsolete)
 
 TOKEN = "/api/usage/token/"
@@ -153,8 +154,8 @@ def login_astray(row):
 
 
 def validate_target(row):
-    if ark_plan(row):
-        raise ValueError("Ark subscription: read quotas only")
+    if usage_only(row):
+        raise ValueError("subscription: read quotas only")
     if login_astray(row):
         raise ValueError("login token off its own host")
     if row.get("key_type") == "official" and not platform_for(site(row)):
@@ -252,6 +253,10 @@ class HTTPS:
                 conn.sock.settimeout(min(5, max(0.1, guard.deadline - guard.clock())))
             with conn.getresponse() as res:
                 guard.check()
+                if payload and res.status in (200, 429) and vendor in usage_sources.RATES:
+                    captured = time.time()
+                    windows = usage_sources.rates(vendor, res.getheader, captured)
+                    guard.response_rates = dict(vendor=vendor, at=usage_sources.utc(captured), windows=windows)
                 if res.status == 429:
                     from email.utils import parsedate_to_datetime
                     retry = res.getheader("Retry-After", "")
@@ -780,11 +785,11 @@ def bailian(row, call):
     host = site(row)
     plan = "Coding Plan" if host.startswith("coding.") else "Token Plan" if host.startswith("token-plan.") else None
     target = "百炼控制台的" + (plan + " 订阅页" if plan else "用量统计与免费额度页")
-    return unavailable("需阿里云账号", "需阿里云账号/管理令牌及账单读取权限。普通百炼 Key 不能查云账户余额；用量见" + target + "。")
+    return unavailable("需阿里云账号", "可另绑云余额或团队 Token Plan 只读统计。普通推理 Key 无法查账；用量见" + target + "。")
 
 
 def qianfan(row, call):
-    return unavailable("需百度云账单权限", "千帆模型 Key 不能查询云账户余额。需百度智能云财务权限及 AK/SK 签名，请到财务中心查看。")
+    return unavailable("需百度云账单权限", "千帆模型 Key 不能查询云账户余额。可另绑百度云全产品月账单，或导入现金快照。")
 
 
 def spark(row, call):
@@ -792,11 +797,11 @@ def spark(row, call):
 
 
 def ark(row, call):
-    return unavailable("现金余额请看费用中心", "套餐与资源包可在用量栏绑定 Ark CLI；推理 Key 本身不代表云账户账单权限。")
+    return unavailable("现金与套餐分开绑定", "套餐与资源包可在用量栏绑定 Ark CLI；推理 Key 本身不代表云账户账单权限。")
 
 
 def hunyuan(row, call):
-    return unavailable("需腾讯云账单权限", "混元模型 Key 不能查询云账户余额。需腾讯云费用中心只读权限和云 API 签名。")
+    return unavailable("需腾讯云账单权限", "混元模型 Key 不能查询云账户余额。可另绑云余额、个人版或混元版 Token Plan 只读查询。")
 
 
 ADAPTERS = {"glm": glm, "deepseek": deepseek, "moonshot": moonshot, "qwen": bailian, "minimax": minimax,
@@ -1054,8 +1059,8 @@ def query(row, call):
     official = platform_for(host)
     if not host:
         return blank_quota("unknown", "还没填地址")
-    if ark_plan(row):
-        return dict(ark(row, call), vendor="ark")
+    if usage_only(row):
+        return dict(ADAPTERS[official](row, call), vendor=official)
     if official in ADAPTERS:
         if ("source" in row or "key" in row) and not testable(row):
             return unavailable("需本人确认", "仅查询本人在 App 中录入的密钥。")

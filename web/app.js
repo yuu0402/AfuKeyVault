@@ -404,6 +404,7 @@ function meterHint(x) {
 }
 function meterPart(x) {
   const u = x.activity_usage;
+  if (!u && (x.usage_reports?.length || x.response_rates?.windows?.length) && !arkBase(x.base_url) && x.service!=='volcengine') return null;
   if (x.service === 'volcengine' || (isKey(x) && arkBase(x.base_url))) {
     const part = arkPart(x);
     if (!u || u.ark || u.reason || x.usage_owner_required || x.usage_paused) return part;
@@ -1533,6 +1534,71 @@ function reportPage() {
     h('section', {class: 'part print-only'}, secHead('没算进能用的和原因'), h('table', {}, h('tbody', {}, trouble.map(x => h('tr', {}, h('td', {}, full(x)), h('td', {}, stateWord(x)), h('td', {}, plain(x.view.why) + (x.view.at ? '，' + when(x.view.at) : '')))))))];
 }
 
+const sourceNames = {'ali-team':'百炼 · 团队席位','ali-wallet':'阿里云 · 账户','tc-plan':'腾讯 · 通用个人版','tc-hy':'腾讯 · 混元个人版','tc-wallet':'腾讯云 · 账户','ve-wallet':'火山引擎 · 账户','bce-month':'百度云 · 全产品月账单','aws-limit':'Bedrock · 区域上限','bce-cash':'百度云 · 现金快照',package:'自备额度快照'};
+const reportOld = r => !Number.isFinite(Date.parse(r.at)) || Date.now() - Date.parse(r.at) > 900000;
+function usageStatus(x) {
+  const cap=x.usage_capability, u=x.activity_usage, reports=x.usage_reports || [];
+  if (x.usage_owner_required || x.check?.owner_required) return '需所有者';
+  if (x.usage_paused || x.check?.paused) return '已暂停';
+  if (u?.reason || reports.some(p=>p.reason)) return '需核对';
+  if (reports.length) return reports.some(reportOld) ? '含旧快照' : reports.some(p=>p.source!=='云端查询') ? '含快照' : '有云读数';
+  if (u?.ark) return arkOld(u) ? '旧快照' : '有方舟读数';
+  if (x.account_usage) return x.account_usage.state==='ok' && x.account_usage.windows?.length ? '有账号窗口' : '待核对登录';
+  if (['ok','stale'].includes(x.view?.balance?.state)) return x.view.balance.state==='ok' ? '有余额记录' : '旧余额';
+  if (x.response_rates?.windows?.length || x.rate) return '有限速记录';
+  if (u) return u.source==='钥匙库实测' || u.source==='API 回执' ? '仅单次回执' : '有用量记录';
+  if (x.membership && [x.membership.total,x.membership.remaining,x.membership.used].some(Number.isFinite)) return '有数量记录';
+  return cap?.mode==='需绑定' ? '待绑定' : cap?.mode || '未分类';
+}
+function coveragePanel() {
+  const list=entries().filter(x=>!x.directory_entry);
+  const groups=new Map();
+  for (const x of list) {
+    const key=usageStatus(x);
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(x);
+  }
+  const info=h('p',{class:'foot'},'共 '+list.length+' 条 · 按实际返回分组。余额、套餐、限速、单次回执和手动记录不能相加。点开条目查看来源。');
+  const sections=[...groups].sort(([a],[b])=>Number(!/核对|待绑定|未分类/.test(a))-Number(!/核对|待绑定|未分类/.test(b)));
+  return h('div',{}, info, !list.length ? h('p',{class:'foot'},'暂无条目') : null,
+    sections.map(([label,items])=>h('details',{class:'part',open:/核对|待绑定|未分类/.test(label)},
+      h('summary',{},label+' · '+items.length),items.map(x=>h('button',{class:'line act',onclick:()=>{closeModal();openDetail(x.id);}},
+        h('span',{class:'line-text'},h('b',{style:'overflow-wrap:anywhere'},x.label || x.view?.vendor || '未命名'),
+          h('small',{},x.usage_capability?.detail || (x.usage_owner_required ? '仅所有者可查看' : '打开详情核对'))),glyph('next'))))));
+}
+function showCoverage() {
+  present(modal,'form','用量覆盖',{left:h('button',{class:'tool',onclick:closeModal},'关闭')},[coveragePanel()],closeModal,true);
+}
+function sourcePart(x) {
+  const cap=x.usage_capability, reports=x.usage_reports || [], rate=x.response_rates;
+  if (!cap || x.usage_owner_required || x.usage_paused || x.check?.owner_required || x.check?.paused || x.account_usage) return null;
+  if ((!cap.vendor || ['unknown','FOFA'].includes(cap.vendor)) && !rate?.windows?.length) return null;
+  const note=t=>h('p',{class:'foot',style:'overflow-wrap:anywhere'},t);
+  const whenRead=t=>new Date(t).toLocaleString('zh-CN',{hour12:false});
+  const scopes=[...(cap.sources || []), ...(cap.vendor==='qianfan' ? ['bce-cash'] : []),'package'];
+  const tpl=mode=>{
+    if (mode==='package' || mode==='bce-cash') return JSON.stringify({source:'quota-snapshot',vendor:cap.vendor,mode,
+      data:mode==='package' ? {unit:'Tokens',remaining:'替换为数字'} : {cashBalance:'替换为数字'}});
+    const config={source:'cloud-cli',mode,profile:'PROFILE'};
+    if (mode==='tc-plan'||mode==='tc-hy') config.region='ap-guangzhou';
+    if (mode==='aws-limit') Object.assign(config,{region:'us-east-1',quota:'L-XXXXXXXX'});
+    return JSON.stringify(config);
+  };
+  const help=h('details',{open:!reports.length && cap.mode==='需绑定' && !x.activity_usage?.ark},
+    h('summary',{},'用量来源 · '+cap.detail),
+    note('选择所需模板放到服务端 usage 目录。每个来源独立保存，可同时查看；替换配置名、地域或数字，不填密钥。'),
+    scopes.map(mode=>h('div',{},h('button',{class:'chip',onclick:()=>copyPlain(tpl(mode))},'复制'+sourceNames[mode]+'模板'),note(x.id+'.'+mode+'.json'))));
+  const unit={requests:'请求',tokens:'Token','input-tokens':'输入 Token','output-tokens':'输出 Token'};
+  return h('section',{class:'part'},
+    reports.map(p=>[secHead(sourceNames[p.mode],p.reason?'未查到':reportOld(p)?'旧读数':p.source),
+      p.reason ? note(p.reason) : [p.report.rows.map(([label,v,u])=>cellOf(label,v+(u?' '+u:''))),note('采集时间 '+whenRead(p.at)+' · 不是单把 Key 的可用余额')]]),
+    rate?.windows?.length ? [secHead('最近响应 · 限速窗口'),rate.windows.map(w=>{
+      const expired=w.reset && Date.parse(w.reset)<=Date.now();
+      return cellOf(unit[w.unit],expired?'已过重置时间':w.remaining+' / '+w.total,w.reset?'重置 '+whenRead(w.reset):'未返回重置时间');
+    }),note('记录于 '+whenRead(rate.at)+' · 剩余 / 上限，不代表订阅或余额。')] : null,
+    cap.vendor ? help : null);
+}
+
 function settingsPage() {
   const line = (pic, label, text, run, cls) => h('button', {class: 'line act' + (cls ? ' ' + cls : ''), onclick: run}, icon(pic), h('span', {class: 'line-text'}, h('b', {}, label), text ? h('small', {}, text) : null), glyph('next'));
   return [
@@ -1544,6 +1610,7 @@ function settingsPage() {
         shell ? null : h('p', {class: 'foot'}, '想像 App 一样打开：iPhone 在 Safari 里点“共享”，再点“添加到主屏幕”；安卓在浏览器菜单里选“添加到主屏幕”。')),
       h('section', {class: 'part'}, secHead('数据'),
         line('refresh', '刷新', data.summary.latest ? when(data.summary.latest) + ' 查过' : '', () => load()),
+        line('chart', '用量覆盖', '逐项看待绑定、查询失败、读数和手动来源', showCoverage),
         line('spark', 'AI 用过什么', '哪个 AI、哪把钥匙、跑了什么', openUsage),
         rich() ? line('bell', '到期提醒', (n => n ? n + ' 条过期或者 7 天内到期' : '7 天内没有到期的')(troubled(entries()).filter(p => ['over', 'week'].includes(p[1].group)).length), openDue) : null,
         line('down2', '导出清单表格', '不含密钥', exportList))),
@@ -2085,6 +2152,7 @@ function otherDetail(x, holder, eye) {
     h('div', {class: 'page-in'},
       facts.length || add || tagged ? h('section', {class: 'part facts' + (facts.length ? '' : ' bare')}, facts.length ? [secHead('这是干什么的'), facts, tagged, add] : [add, tagged]) : null,
       c.owner_required ? h('p', {class:'said'}, '手动查询需要所有者权限，请使用新的所有者登录码。') : null,
+      sourcePart(x),
       meterPart(x),
       planned ? planPart(x) : null,
       scopes.length || x.permission_warning ? h('section', {class: 'part may'}, secHead('拿着它能做什么'), scopes.map(s => h('div', {class: 'cell'}, h('span', {class: 'k'}, MAY[s] || s), MAY[s] ? h('span', {class: 'v mono'}, s) : null)), x.permission_warning ? h('p', {class: 'todo'}, plain(x.permission_warning)) : null, scopes.length ? h('p', {class: 'foot'}, '只列官方说有、我们认得的，不一定全。') : null) : null,
@@ -2544,6 +2612,7 @@ function detailBody(x) {
       copyButton || testButton ? h('div', {class: 'actions'}, copyButton, testButton) : null,
       resultBlock(x)], {lead: mark(x), cls: mood}),
     h('div', {class: 'page-in'},
+      sourcePart(x),
       meterPart(x),
       use ? usagePart(x) : balanceBlock(x),
       q && relay(x) && x.testable ? checkup(x) : deeper ? h('section', {class: 'part tight'}, h('button', {class: 'line act', onclick: () => testSheet(x.id)}, icon('spark'), h('span', {class: 'line-text'}, h('b', {}, '更多检查'), h('small', {}, modern ? '快不快、会不会看图和用工具' : relay(x) ? '快不快、型号真不真' : '快不快、通不通')), h('span', {class: 'price'}, '花一点钱'), glyph('next'))) : null,
@@ -3165,7 +3234,8 @@ const OFFICIAL_URL = [['OpenRouter', 'https://openrouter.ai/api/v1', /openrouter
   ['xAI', 'https://api.x.ai/v1', /(^|\.)x\.ai|grok/, /^xai-/], ['Perplexity', 'https://api.perplexity.ai/v1', /perplexity/, /^pplx-/], ['Kimi', 'https://api.moonshot.cn/v1', /moonshot|kimi/], ['智谱 GLM', 'https://open.bigmodel.cn/api/paas/v4', /bigmodel|zhipu|chatglm/],
   ['阿里百炼', 'https://dashscope.aliyuncs.com/compatible-mode/v1', /dashscope|aliyun|bailian/], ['火山方舟', 'https://ark.cn-beijing.volces.com/api/v3', /volc|doubao/], ['MiniMax', 'https://api.minimaxi.com/v1', /minimax/], ['Mistral', 'https://api.mistral.ai/v1', /mistral/],
   ['硅基流动', 'https://api.siliconflow.cn/v1', /siliconflow/], ['书生 InternAI', 'https://discovery-api.intern-ai.org.cn/v1', /intern-?ai/], ['OpenAI', 'https://api.openai.com/v1', /openai|chatgpt/, /^sk-proj-/]];
-const guessOfficial = (key, url, vendor) => arkBase(url) && url.includes('/api/') ? ['火山方舟', url] : OFFICIAL_URL.find(o => o[3] && o[3].test(key)) || OFFICIAL_URL.find(o => o[2].test(hostOf(url).toLowerCase())) || OFFICIAL_URL.find(o => o[0] === vendor) || null;
+const planHome = url => /^(?:https:\/\/)(?:tokenhub\.tencentmaas\.com\/plan\/|qianfan\.baidubce\.com\/(?:v2|anthropic)\/(?:coding|tokenplan)|(?:coding\.dashscope|token-plan\.cn-beijing\.maas)\.aliyuncs\.com\/)/.test(url || '') && !/[?#@]/.test(url);
+const guessOfficial = (key, url, vendor) => planHome(url) ? ['订阅套餐', url] : arkBase(url) && url.includes('/api/') ? ['火山方舟', url] : OFFICIAL_URL.find(o => o[3] && o[3].test(key)) || OFFICIAL_URL.find(o => o[2].test(hostOf(url).toLowerCase())) || OFFICIAL_URL.find(o => o[0] === vendor) || null;
 
 const providerOf = url => (PROVIDERS.find(p => hostOf(url).includes(p[0])) || ['', 'other'])[1];
 

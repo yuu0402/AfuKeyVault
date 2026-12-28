@@ -114,18 +114,53 @@ export KEYVAULT_TAIL_HOST
 
 ## 用量覆盖与边界
 
-下表是代码能力，不是实测所有账户成功率。识别服务商、验证身份、查调用量、查订阅额度、查现金余额是五件不同的事。
+### 设置 → 数据 → 用量覆盖
 
-| 平台或条目 | 支持的读取方式 | 不能据此推断 |
+按当前库的实际条目分组，点开看来源和时间。绑定错误、暂停、读取到零、尚未授权、快照、仅验证身份和不适用分别处理。条目名、服务名和支持表不代表已成功查到数字。只有所有者会收到新增读数。公开目录不计为个人条目。新增服务商时，必须在 `usage_sources.py` 明确其读取方式，否则 `tests/test_sources.py` 的清单检查会失败。
+
+| 方式 | 已接入 | 读数含义 |
 |---|---|---|
-| 方舟 Coding Plan、Agent Plan | 绑定 Ark CLI 读个人或当前团队席位的分窗口用量、下次重置、可用时显示档位 | 团队共享池、续费日、云现金余额、单把 Key 的支出 |
-| 方舟按量模型 | 按基础模型精确读取免费额度、免费推理包、数据权限包 | 付费可用量、结算账单；汇总和明细不能相加 |
-| DeepSeek、Kimi、智谱、MiniMax、OpenRouter | 已有官方读数适配器，依地址、密钥类型和授权显示余额或套餐 | 不是每种 Key 都能读到账单 |
-| Gemini | 绑定 Google Monitoring 读取请求计数；支持 CLI / API 统计快照 | 整个账户的剩余配额、现金 |
-| Claude、Codex 登录 | 对应账号的用量窗口，取决于登录类型 | 开发者 API 账单 |
-| 百炼、千帆、星火、混元 | 目前给出云控制台和权限提示 | 尚无通用自动账单同步 |
-| GitHub、Cloudflare、Shodan | 身份、权限或服务单项计数，视接口返回而定 | 单个计数为零不是全账号耗尽 |
-| 其他兼容地址 | 特定站点余额适配器、明确绑定的快照或单次调用回执 | 兼容推理协议不等于兼容计费协议 |
+| 官方适配器 | DeepSeek、Kimi、智谱、MiniMax、OpenRouter | 根据密钥类型和地址读取余额、订阅或限额 |
+| 账号或监控 | Claude、Codex、Gemini | 登录窗口或 Google Monitoring 请求数，不是 API 账单 |
+| 方舟 | Coding / Agent Plan、模型包、火山账户 | 下文的 Ark CLI 和独立的 ve-wallet 可并用 |
+| 云 CLI | 百炼、腾讯云、百度云、AWS | 下表列出的统计，不保证能查个人推理 Key 的余额 |
+| 最近接口限速 | OpenAI、Claude API、Groq、GitHub、GitLab、Hugging Face、Cloudflare Token | 仅使用原有调用返回的已知数值字段；无响应头即无该项，不额外发请求 |
+| 回执 / 快照 | 星火、NVIDIA、Mistral、Perplexity、xAI、硅基流动、阶跃、InternAI 等 | 一次调用的 Token 数或自备时间点读数，非实时钱包 |
+| 其他 | 兼容中转、平台条目、机器人、会员、非计量资产 | 保持原有查询边界；没有可信接口时只核对身份、手填或标记不适用 |
+
+### 云统计独立绑定
+
+所有者在条目详情可以复制模板。服务端用量目录（见下文）中新建 `条目ID.模式.json`，目录 0700，文件 0600，归服务用户；每个模式一个文件，与原有 `条目ID.json` 并行。不要放入密钥、URL、原始身份信息或命令。服务账号须可执行对应官方 CLI，使用与条目对应的显式、最小权限只读配置，先自行确认账号、地域、币种和订阅类型。服务并不验证该身份是否持有条目里的 Key，配置不得跨账户复用。约五分钟一轮，单次 12 秒超时，超出本轮预算的读数标为未查到。取消绑定请移除对应文件，并停用外部同步任务。换账号前先移除旧绑定并等待读数消失。
+
+| 模式 | 只读操作 | 范围 / 必填项 |
+|---|---|---|
+| ali-team | aliyun modelstudio GetSubscriptionStats | 北京团队 Token Plan，分席位 Credits、刷新与订阅截止；不适用于个人 Coding Plan |
+| ali-wallet | aliyun bssopenapi QueryAccountBalance | 阿里云账户可用、现金与响应币种 |
+| tc-plan / tc-hy | tccli tokenhub DescribeTokenPlanPersonalPackage | 个人通用版 / 混元版，填 region；总额减已用不是本周期余量 |
+| tc-wallet | tccli billing DescribeAccountBalance | 腾讯云国内版可用余额，RealBalance 从分转元 |
+| ve-wallet | ve billing QueryBalanceAcct | 火山引擎国内账户，可用、现金、欠费分列 |
+| bce-month | bce finance QueryMonthlyProductBill | 百度智能云国内站，北京时间本月全产品应付和现金支付，非千帆专属套餐 |
+| aws-limit | aws service-quotas get-service-quota | 指定 Bedrock 的 region 和 quota 代码，返回应用上限而非剩余量 |
+
+示例（JSON 每行一个单独文件）：
+
+~~~jsonl
+{"source":"cloud-cli","mode":"ali-team","profile":"PROFILE"}
+{"source":"cloud-cli","mode":"tc-plan","profile":"PROFILE","region":"ap-guangzhou"}
+{"source":"cloud-cli","mode":"aws-limit","profile":"PROFILE","region":"us-east-1","quota":"L-XXXXXXXX"}
+{"source":"quota-snapshot","mode":"package","vendor":"spark","data":{"unit":"Tokens","remaining":200,"total":300}}
+{"source":"quota-snapshot","mode":"bce-cash","vendor":"qianfan","data":{"cashBalance":0}}
+~~~
+
+最后两种只读取本机快照。将示例值换成实际读数，不能把示例直接当作余额。可提供带时区的顶层 at，否则按文件修改时间显示。package 可用于已识别模型或兼容地址，支持 remaining、total、used、reset 和 expiry。星火应按应用与模型分别核对；百度云现金快照来自财务中心，月账单不会自动转换为现金。
+
+Docker 不内置这些 CLI。可在宿主机安装对应工具，用定时任务从项目目录执行（替换 PROFILE 和 ITEM_ID，按表添加 --region 或 --quota）。容器只接收裁剪后的数字与时间，不挂载 CLI 登录目录；不覆盖原生绑定或更晚快照：
+
+~~~sh
+python3 -B usage_sources.py --mode ali-team --profile PROFILE | docker compose exec -T vault python -B usage_sources.py --receive ITEM_ID
+~~~
+
+CLI 需支持表中的 API 版本。接口无权限、CLI 不支持或返回错误时，不推断为余额为零。参考：[百炼团队](https://help.aliyun.com/zh/model-studio/get-subscription-stats)、[腾讯个人](https://cloud.tencent.com/document/api/1823/140967)、[火山账户](https://docs.volcengine.com/docs/billing-center/query-balance-acct-query-user-account-balance-information)、[百度现金](https://cloud.baidu.com/doc/Finance/s/Skhtyytwu)、[AWS](https://docs.aws.amazon.com/cli/latest/reference/service-quotas/get-service-quota.html)。
 
 ### 火山方舟 / 豆包
 

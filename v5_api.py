@@ -855,6 +855,8 @@ class Service(API):
                         if field in row:
                             latest[field] = row[field]
                     row = latest
+                if getattr(guard, "response_rates", None) and not probing:
+                    row["response_rates"] = guard.response_rates
                 state[group][ident] = row
                 if usage:
                     account_usage.back(state, usage, row["account_usage"])

@@ -201,6 +201,26 @@ with sync_playwright() as pw:
             form.textContent.includes('剩余 -3') && form.textContent.includes('剩余 0') && !form.textContent.includes('PRIVATE');
         }""")
         print('PASS',width,'px: Ark windows, expiry, file preview, privacy and resource packs')
+        assert js("""() => {
+          const at=new Date().toISOString(), url='https://tokenhub.tencentmaas.com/plan/v3';
+          const c={mode:'需绑定',detail:'云账户与套餐',vendor:'hunyuan',sources:['tc-plan','tc-wallet']};
+          const x={...byId('gem'),id:'a'.repeat(32),base_url:url,usage_capability:c,activity_usage:null,
+            usage_reports:[{mode:'tc-plan',at,source:'云端查询',report:{rows:[['累计已用','0','Credits']]}},
+                           {mode:'tc-wallet',reason:'需核对登录'}],
+            response_rates:{at,windows:[{unit:'requests',total:30,remaining:0,reset:'2001-01-01T00:00:00Z'}]}};
+          const el=sourcePart(x); document.querySelector('.front-col').append(el);
+          el.querySelector('details').open=true;
+          const ok=el.scrollWidth<=el.clientWidth+1 && el.textContent.includes('0 Credits') &&
+            el.textContent.includes('已过重置时间') && el.textContent.includes('需核对登录') &&
+            el.textContent.includes('.tc-plan.json') && usageStatus(x)==='需核对' &&
+            !sourcePart({...x,usage_owner_required:true}) && !sourcePart({...x,usage_paused:true}) &&
+            guessOfficial('',url,'')[1]===url && !planHome('https://tokenhub.tencentmaas.com.invalid/plan/v3');
+          el.remove();
+          const list=data.items; data.items=[x,{...x,id:'b',usage_reports:[],response_rates:null,view:{balance:{}}}];
+          const panel=coveragePanel();data.items=list;
+          return ok && panel.textContent.includes('共 2 条') && panel.textContent.includes('待绑定') && panel.textContent.includes('需核对');
+        }""")
+        print('PASS',width,'px: usage coverage, numeric zero, partial errors, plan URL and owner gate')
         z=loc('.front .quick-keys').inner_text()
         assert '用完' not in z and all(x in z for x in ['查询积分 0','扫描积分 3','解锁次数 2']),z
         info=loc('.front .signins').inner_text()

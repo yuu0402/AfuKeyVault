@@ -31,7 +31,7 @@ DOMESTIC = {
               "maas-api.xfyun.cn", "spark-api-open.xf-yun.com.cn"),
     "ark": ("ark.cn-beijing.volces.com", "ark.cn-shanghai.volces.com", "ark.cn-beijing.volcengineapi.com"),
     "hunyuan": ("api.hunyuan.cloud.tencent.com", "hunyuan.tencentcloudapi.com", "api.lkeap.cloud.tencent.com",
-                "api.tokenhub.tencent.com"),
+                "api.tokenhub.tencent.com", "tokenhub.tencentmaas.com"),
 }
 SUPPLIERS = PROVIDERS | DOMESTIC.keys() | {"gemini", "openrouter"}
 OFFICIAL = {host: name for name, hosts in DOMESTIC.items() for host in hosts}
@@ -69,6 +69,11 @@ def official(host):
 
 def prefixes(host):
     vendor = official(host)
+    if host == "tokenhub.tencentmaas.com":
+        return ("/v1", "/plan/v3", "/plan/anthropic", "/plan/anthropic/v1")
+    if host == "qianfan.baidubce.com":
+        return ("/v2", "/v2/coding", "/v2/tokenplan/personal", "/v2/tokenplan/team",
+                "/anthropic/tokenplan/personal", "/anthropic/tokenplan/team")
     if vendor == "qwen":
         if host == "coding.dashscope.aliyuncs.com":
             return ("/v1", "/apps/anthropic")
@@ -100,6 +105,8 @@ def api_prefix(row):
     # A site that is not a known vendor is spoken to under the path its owner wrote.
     if path not in choices and not official(site(row)) and own_prefix(path.rstrip("/")):
         prefix = path.rstrip("/")
+    if site(row) == "qianfan.baidubce.com":
+        return prefix + "/v1" if prefix.startswith("/anthropic/") else prefix
     if official(site(row)) == "ark" and prefix == "/api/plan":
         return prefix + "/v1"
     return prefix + "/v1" if prefix.endswith(("/coding", "/anthropic")) else prefix
@@ -154,6 +161,8 @@ def relay(row):
 
 
 def protocol(row):
+    if site(row) == "qianfan.baidubce.com" and api_prefix(row).startswith("/anthropic/"):
+        return "anthropic"
     if site(row) == "api.anthropic.com" or api_prefix(row).endswith("/anthropic/v1"):
         return "anthropic"
     return "anthropic" if row["provider"] == "anthropic" else "openai"
@@ -383,9 +392,21 @@ def ark_plan(row):
     return official(url.hostname) == "ark" and url.path.rstrip("/") in prefixes(url.hostname)[1:]
 
 
+def usage_only(row):
+    url = urlsplit(row.get("base_url") or "")
+    host = url.hostname
+    if host in ("coding.dashscope.aliyuncs.com", "token-plan.cn-beijing.maas.aliyuncs.com"):
+        return True
+    if host == "tokenhub.tencentmaas.com":
+        return url.path.startswith("/plan/")
+    if host == "qianfan.baidubce.com":
+        return url.path.startswith(("/v2/coding", "/v2/tokenplan/", "/anthropic/tokenplan/"))
+    return ark_plan(row)
+
+
 def testable(row):
     # Directory labels, account logins and imported CC profiles are never test targets.
-    return row.get("source") == "v5" and watchable(row) and not ark_plan(row)
+    return row.get("source") == "v5" and watchable(row) and not usage_only(row)
 
 
 def watching(row):
@@ -775,6 +796,8 @@ def edit(state, body, old=None):
     replaced = old and any(old[k] != row[k] for k in ("key", "base_url", "provider"))
     if replaced or "balance_token" in body or old and old.get("key_type", "auto") != row.get("key_type", "auto"):
         row.pop("owned", None); row.pop("gateway", None)
+    if replaced:
+        row.pop("response_rates", None)
     if replaced or "balance_token" in body:
         archive_series(row)
         for name in ("quota_input", "quota_signals", "quota_trials", "quota_audit", "balance_token", "balance_user", "balance_mode", "balance_unit", "balance_scale", "watch_at", "balance_events",
@@ -786,7 +809,7 @@ def edit(state, body, old=None):
         if old is not None:
             row["watch_set"] = True
         if body["watch"] and row["base_url"]:
-            require(testable(row) or (ark_plan(row) and row.get("source") == "v5" and watchable(row)))
+            require(testable(row) or (usage_only(row) and row.get("source") == "v5" and watchable(row)))
     if body.keys() & {"balance_mode", "balance_unit", "balance_scale"}:
         require(body.get("balance_token") and body.get("balance_mode", "self") in ("self", "dashboard"))
         row["balance_mode"] = body.get("balance_mode", "self")

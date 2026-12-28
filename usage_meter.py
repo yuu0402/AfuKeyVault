@@ -4,6 +4,7 @@ import os
 import re
 import sqlite3
 import ark_usage
+import usage_sources as sources
 import stat
 import threading
 import time
@@ -175,7 +176,7 @@ def monitoring(doc, now, session=google_session):
     raise Unavailable('Google 监控分页未读完，不显示合计')
 
 
-def read_one(path, now, target=None):
+def read_one(path, now, target=None, vendor=None, mode=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),'rb') as f:
         s = os.fstat(f.fileno())
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode & 0o022 or s.st_nlink!=1:
@@ -184,6 +185,14 @@ def read_one(path, now, target=None):
         if len(b)>262144 or s.st_mtime > now+60:
             raise ValueError('size or clock')
     doc = json.loads(b)
+    if mode is not None:
+        if s.st_mode & 0o077:
+            raise Unavailable('请将用量绑定文件权限设为 0600')
+        if doc.get('mode')!=mode or doc.get('source') not in ('cloud-cli','usage-export','quota-snapshot'):
+            raise Unavailable('用量文件名和查询方式不一致')
+        if doc['source']=='usage-export':
+            return sources.exported(doc,vendor,now)
+        return sources.read(doc,vendor,now,s.st_mtime)
     if doc.get('source') in ('ark', 'ark-snapshot'):
         if target is None:
             raise Unavailable('请绑定火山方舟官方地址或火山云条目')
@@ -218,6 +227,7 @@ class Meter:
         self.root = root or Path(os.getenv('AFU_USAGE_DIR') or Path.home()/'Library/Application Support/local.afukeyvault.web/usage')
         self.lock = threading.Lock()
         self.values = {}
+        self.reports = {}
         self.next = 0
         self.busy = False
 
@@ -228,10 +238,10 @@ class Meter:
             self.busy = True
             self.next = time.monotonic()+300
         try:
-            ids = {k:ark_usage.scope(r) for k,r in rows.items()
+            ids = {k:(ark_usage.scope(r), sources.vendor(r)) for k,r in rows.items()
                    if (r.get('kind') in ('api_key','account','token','other','password','membership')
-                       or (r.get('kind') == 'cloud' and r.get('service') == 'volcengine'))
-                   and r.get('watch') is not False and re.fullmatch('[a-f0-9]{32}',k)}
+                       or r.get('kind') == 'cloud')
+                   and r.get('watch') is not False and not r.get('paused') and re.fullmatch('[a-f0-9]{32}',k)}
             # Do not capture any row, even temporarily, in a background closure.
             threading.Thread(target=self.collect,args=(ids,),name='activity-meter',daemon=True).start()
         except Exception:
@@ -243,7 +253,8 @@ class Meter:
             return [dict(c) for c in self.clients]
 
     def collect(self, ids):
-        fresh = {}
+        fresh, reports = {}, {}
+        deadline = time.monotonic() + 90
         try:
             if self.local_clients:
                 try:
@@ -259,8 +270,26 @@ class Meter:
                 raise PermissionError()
             for ident in sorted(ids):
                 try:
-                    value = read_one(self.root/(ident+'.json'), time.time(),
-                                     ids.get(ident) if isinstance(ids, dict) else None)
+                    spec = ids.get(ident) if isinstance(ids,dict) else None
+                    target, vendor = spec if isinstance(spec,tuple) else (spec,None)
+                    if vendor in sources.MODEL and vendor not in ('unknown','FOFA'):
+                        modes = sources.EXTERNAL.get(vendor,()) + ('package',)
+                        if vendor=='qianfan':
+                            modes += ('bce-cash',)
+                        for mode in modes:
+                            path = self.root/(ident+'.'+mode+'.json')
+                            if not os.path.lexists(path):
+                                continue
+                            try:
+                                if time.monotonic() > deadline:
+                                    raise Unavailable('本轮用量读取超时')
+                                part = read_one(path,time.time(),target,vendor,mode)
+                            except (Unavailable,sources.Unavailable) as e:
+                                part = dict(reason=str(e))
+                            except Exception:
+                                part = dict(reason='返回格式或文件权限不匹配，未计为零')
+                            reports.setdefault(ident,[]).append(dict(part,mode=mode,vendor=vendor))
+                    value = read_one(self.root/(ident+'.json'), time.time(),target)
                 except FileNotFoundError:
                     continue
                 except PermissionError:
@@ -277,11 +306,12 @@ class Meter:
         finally:
             with self.lock:
                 self.values = fresh
+                self.reports = reports
                 self.busy = False
 
     def present(self, items, rows, owner):
         with self.lock:
-            values = self.values
+            values, reports = self.values, self.reports
         for x in items:
             if x.get('directory_entry'):
                 continue
@@ -291,10 +321,23 @@ class Meter:
                 elif not x.get('account_usage'):
                     x['usage_owner_required'] = True
                 continue
+            row = rows.get(x['id'], {})
             if x.get('account_usage'):
+                x['usage_capability'] = dict(mode='账号窗口',detail='当前登录身份')
                 continue
-            if rows.get(x['id'], {}).get('watch') is False:
+            cap = sources.capability(row or x)
+            x['usage_capability'] = cap
+            if row.get('watch') is False or row.get('paused'):
                 x['usage_paused'] = True
+            else:
+                parts = [p for p in reports.get(x['id'],()) if p['vendor']==cap.get('vendor')]
+                if parts:
+                    x['usage_reports'] = parts
+                rate = row.get('response_rates') or {}
+                if row.get('service') in ('gitlab','cloudflare','huggingface') and (row.get('rate') or {}).get('windows'):
+                    x['response_rates'] = row['rate']
+                if rate.get('windows') and rate.get('vendor')==cap.get('vendor'):
+                    x['response_rates'] = rate
             value = (None if x.get('usage_paused') else values.get(x['id'])) or sample(x)
             if value and 'ark' in value:
                 # A URL edit must not carry cached usage to an unrelated service.

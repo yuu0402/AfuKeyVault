@@ -248,6 +248,14 @@ def _free_balance(row, fetch):
     return _refused(status, raw)
 
 
+def _rate_hint(row, headers):
+    # Keep only counters. This is not a subscription and must not affect health.
+    from usage_sources import service_rates
+    rate = service_rates(row.get('service'),headers,time.time())
+    if rate:
+        row['rate'] = dict(windows=rate, at=stamp(time.time()), text='最近响应的接口限速')
+
+
 def _bearer(host, path, proof):
     def run(row, fetch):
         status, headers, raw = fetch(host, "GET", path, {"Authorization": "Bearer " + row["secret"]}, None)
@@ -255,6 +263,8 @@ def _bearer(host, path, proof):
         if status != 200 or not doc.get(proof):
             return _refused(status, raw)
         row['scopes'] = []
+        if host in ('gitlab.com','huggingface.co'):
+            _rate_hint(row,headers)
         if host == 'gitlab.com':
             if doc.get('revoked') is True or doc.get('active') is False:
                 return False, 'rejected', '令牌已撤销或未启用', None
@@ -330,10 +340,11 @@ def _cloudflare(row, fetch):
         return False,'other','请用全局密钥和邮箱单独保存',None
     account = row.get("account", "")
     path = "/client/v4/accounts/%s/tokens/verify" % account if account else "/client/v4/user/tokens/verify"
-    status, _, raw = fetch("api.cloudflare.com", "GET", path, {"Authorization": "Bearer " + row["secret"]}, None)
+    status, headers, raw = fetch("api.cloudflare.com", "GET", path, {"Authorization": "Bearer " + row["secret"]}, None)
     doc = _json(raw)
     result = doc.get("result") if isinstance(doc.get("result"), dict) else {}
     if status == 200 and doc.get("success") is True and result.get("status") == "active":
+        _rate_hint(row,headers)
         expires = result.get("expires_on")
         return True, "", "能用", expires if isinstance(expires, str) else None
     if status == 200 and result.get("status") in ("disabled", "expired"):
@@ -823,7 +834,7 @@ def view(row, privacy):
                 label=clean(row["label"]), username=clean(row["username"]), base_url=clean(row["url"]),
                 note=clean(row["note"]), tags=row["tags"], masked_key=("••••…" + tail) if tail else "••••" if secret else "",
                 account=row.get("account", ""), created_at=row["created_at"], updated_at=row["updated_at"],
-                expires_at=row.get("expires_at"), check=seen, log=row.get("log", []), rate=row.get("rate"))
+                expires_at=row.get("expires_at"), check=seen, log=row.get("log", []), rate=None if (row.get("rate") or {}).get("windows") else row.get("rate"))
 
 
 def views(state, privacy):

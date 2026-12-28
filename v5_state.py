@@ -76,7 +76,7 @@ def prefixes(host):
     if vendor == "glm":
         return ("/api/paas/v4", "/api/coding/paas/v4", "/api/anthropic")
     if vendor == "ark":
-        return ("/api/v3", "/api/coding/v3", "/api/coding")
+        return ("/api/v3", "/api/coding/v3", "/api/coding", "/api/plan/v3", "/api/plan")
     if host in ("api.kimi.ai", "api.kimi.com"):
         return ("/v1", "/coding", "/coding/v1")
     if vendor == "minimax":
@@ -100,6 +100,8 @@ def api_prefix(row):
     # A site that is not a known vendor is spoken to under the path its owner wrote.
     if path not in choices and not official(site(row)) and own_prefix(path.rstrip("/")):
         prefix = path.rstrip("/")
+    if official(site(row)) == "ark" and prefix == "/api/plan":
+        return prefix + "/v1"
     return prefix + "/v1" if prefix.endswith(("/coding", "/anthropic")) else prefix
 
 
@@ -376,9 +378,14 @@ def watchable(row):
             and not any(host == d or host.endswith("." + d) for d in blocked))
 
 
+def ark_plan(row):
+    url = urlsplit(row.get("base_url") or "")
+    return official(url.hostname) == "ark" and url.path.rstrip("/") in prefixes(url.hostname)[1:]
+
+
 def testable(row):
     # Directory labels, account logins and imported CC profiles are never test targets.
-    return row.get("source") == "v5" and watchable(row)
+    return row.get("source") == "v5" and watchable(row) and not ark_plan(row)
 
 
 def watching(row):
@@ -779,7 +786,7 @@ def edit(state, body, old=None):
         if old is not None:
             row["watch_set"] = True
         if body["watch"] and row["base_url"]:
-            require(testable(row))
+            require(testable(row) or (ark_plan(row) and row.get("source") == "v5" and watchable(row)))
     if body.keys() & {"balance_mode", "balance_unit", "balance_scale"}:
         require(body.get("balance_token") and body.get("balance_mode", "self") in ("self", "dashboard"))
         row["balance_mode"] = body.get("balance_mode", "self")

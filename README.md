@@ -112,6 +112,51 @@ export KEYVAULT_TAIL_HOST
 - Gemini 的云端计数需要服务使用的 Python 环境提供 google-auth、requests、只读 ADC 及对应项目和 Key UID。没有数据不是零余额。Shodan 各类积分分别显示。
 - 网关账本、使用记录、真实凭据、账号与设备绑定、个人主机及目录过滤清单、私有网络参数、部署配置、日志、历史备份均不在版本库。**这是代码仓库，不是个人数据备份。**
 
+## 用量覆盖与边界
+
+下表是代码能力，不是实测所有账户成功率。识别服务商、验证身份、查调用量、查订阅额度、查现金余额是五件不同的事。
+
+| 平台或条目 | 支持的读取方式 | 不能据此推断 |
+|---|---|---|
+| 方舟 Coding Plan、Agent Plan | 绑定 Ark CLI 读个人或当前团队席位的分窗口用量、下次重置、可用时显示档位 | 团队共享池、续费日、云现金余额、单把 Key 的支出 |
+| 方舟按量模型 | 按基础模型精确读取免费额度、免费推理包、数据权限包 | 付费可用量、结算账单；汇总和明细不能相加 |
+| DeepSeek、Kimi、智谱、MiniMax、OpenRouter | 已有官方读数适配器，依地址、密钥类型和授权显示余额或套餐 | 不是每种 Key 都能读到账单 |
+| Gemini | 绑定 Google Monitoring 读取请求计数；支持 CLI / API 统计快照 | 整个账户的剩余配额、现金 |
+| Claude、Codex 登录 | 对应账号的用量窗口，取决于登录类型 | 开发者 API 账单 |
+| 百炼、千帆、星火、混元 | 目前给出云控制台和权限提示 | 尚无通用自动账单同步 |
+| GitHub、Cloudflare、Shodan | 身份、权限或服务单项计数，视接口返回而定 | 单个计数为零不是全账号耗尽 |
+| 其他兼容地址 | 特定站点余额适配器、明确绑定的快照或单次调用回执 | 兼容推理协议不等于兼容计费协议 |
+
+### 火山方舟 / 豆包
+
+1. 在方舟控制台核对所选身份的套餐开通管理页。或按 [官方 Ark CLI](https://github.com/volcengine/ark-cli) 文档安装并登录独立、最小只读权限的配置。这里的 PROFILE 是配置名称，不是密钥。先本地确认身份与条目归属相同；软件不会拿库中的推理 Key 去试不同账号。
+2. 查询所有已购套餐用 `arkcli --profile PROFILE usage plan`，查档位和订阅状态用 `arkcli --profile PROFILE plans get`。详情页可本地预览以下命令的 JSON（不上传、不保存）。原始 JSON 可能含身份字段，请勿发给他人。
+3. 普通 /api/v3 绑定模型；/api/coding 或 /api/coding/v3 绑定 Coding Plan；/api/plan 或 /api/plan/v3 绑定 Agent Plan。套餐地址不做常规模型探测。也可绑定到火山引擎云密钥对条目。一个条目只绑定一个来源。
+
+~~~sh
+arkcli --profile PROFILE --format json usage plan --product coding-plan
+arkcli --profile PROFILE --format json usage plan --product agent-plan
+arkcli --profile PROFILE --format json usage balance --type free-quota --model doubao-seed-1-6
+~~~
+
+**原生自动同步**：在服务进程能访问 arkcli 及其指定配置的前提下，使用详情页的「复制模板」，替换 PROFILE 或示例基础模型名。保存到用量目录下的条目 ID.json（32 位小写十六进制；见详情页），目录 0700，文件 0600，均归服务用户。公开版 macOS 默认目录 `~/Library/Application Support/local.afukeyvault.web/usage`（可由 AFU_USAGE_DIR 指定），Linux 原生在数据目录下的 usage。以下三行任选一行，团队版产品名加 -team。
+
+~~~jsonl
+{"source":"ark","profile":"PROFILE","product":"coding-plan"}
+{"source":"ark","profile":"PROFILE","product":"agent-plan"}
+{"source":"ark","profile":"PROFILE","model":"doubao-seed-1-6"}
+~~~
+
+未绑定不查询。启用轮询时约每 5 分钟读取一次，停止自动查询或移除绑定可停止后续原生查询。只传回白名单字段，不传配置名、账号、席位或原始错误。只显示实际返回的字段；百分比是已用比例，重置不是到期。超过 15 分钟标为旧快照。费用另看费用中心，用量统计看 usage stats，结算看 billing list。
+
+**Docker**：镜像不含 arkcli。推荐在宿主机配置 CLI，从仓库目录执行下列管道，按需放入宿主机定时任务（例如每 5 分钟）。替换 PROFILE 与 ITEM_ID；也可将 --product coding-plan 换为 --product agent-plan 或 --model 基础模型名。无需把主目录或身份凭据挂载进容器。
+
+~~~sh
+python3 -B ark_usage.py --profile PROFILE --product coding-plan | docker compose exec -T vault python -B ark_usage.py --receive ITEM_ID
+~~~
+
+接收端仅接受裁剪后的快照，写到容器内 /state/data/usage。不会覆盖其他来源、切换产品或接受更旧快照。失败时上次快照保留原查询时间。暂停库内读取不会关掉宿主机定时任务，停用时同步移除定时任务。测试使用模拟数据，不接触真实订阅。参考：[套餐](https://github.com/volcengine/ark-cli/blob/main/skills/arkcli-usage/references/arkcli-usage-plan.md) · [模型资源包](https://github.com/volcengine/ark-cli/blob/main/skills/arkcli-usage/references/arkcli-usage-balance.md)。
+
 ## 第三方组件
 
 见 [第三方声明](THIRD_PARTY_NOTICES.md) 和 [离线引擎来源及校验值](relay_engine/sources.json)。请以 `-B` 运行 Python，避免在离线引擎目录写入字节码导致树校验失败。界面使用的 Simple Icons 图形来源注明于 web/app.js；品牌归各自权利人所有。可选 gpt-load 的版本和校验值见 [下载脚本](tools/gateway.sh)。

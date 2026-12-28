@@ -19,7 +19,7 @@ import time
 
 from vault_data import MODEL, VaultError, base_url, model_status, strict_json
 from vault_upstream import BODY_MAX, provider_https, model_result, proxy_dns_guard, remaining
-from v5_state import (DOMESTIC, PERPLEXITY_PATHS, perplexity_cause, api_prefix, chat_route, official as platform_for, testable, blank_probe, blank_quota, canon, now,
+from v5_state import (ark_plan, DOMESTIC, PERPLEXITY_PATHS, perplexity_cause, api_prefix, chat_route, official as platform_for, testable, blank_probe, blank_quota, canon, now,
                       protocol, site, stamp, relay, archive_series, obsolete)
 
 TOKEN = "/api/usage/token/"
@@ -153,6 +153,8 @@ def login_astray(row):
 
 
 def validate_target(row):
+    if ark_plan(row):
+        raise ValueError("Ark subscription: read quotas only")
     if login_astray(row):
         raise ValueError("login token off its own host")
     if row.get("key_type") == "official" and not platform_for(site(row)):
@@ -790,7 +792,7 @@ def spark(row, call):
 
 
 def ark(row, call):
-    return unavailable("需火山云管理权限", "普通方舟 Key 不能查账。推理用量接口需火山引擎 Access Key 签名，请查看方舟用量统计。")
+    return unavailable("现金余额请看费用中心", "套餐与资源包可在用量栏绑定 Ark CLI；推理 Key 本身不代表云账户账单权限。")
 
 
 def hunyuan(row, call):
@@ -1052,6 +1054,8 @@ def query(row, call):
     official = platform_for(host)
     if not host:
         return blank_quota("unknown", "还没填地址")
+    if ark_plan(row):
+        return dict(ark(row, call), vendor="ark")
     if official in ADAPTERS:
         if ("source" in row or "key" in row) and not testable(row):
             return unavailable("需本人确认", "仅查询本人在 App 中录入的密钥。")

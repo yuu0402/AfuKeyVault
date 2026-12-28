@@ -3,6 +3,7 @@ import json
 import os
 import re
 import sqlite3
+import ark_usage
 import stat
 import threading
 import time
@@ -174,7 +175,7 @@ def monitoring(doc, now, session=google_session):
     raise Unavailable('Google 监控分页未读完，不显示合计')
 
 
-def read_one(path, now):
+def read_one(path, now, target=None):
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK),'rb') as f:
         s = os.fstat(f.fileno())
         if not stat.S_ISREG(s.st_mode) or s.st_uid!=os.getuid() or s.st_mode & 0o022 or s.st_nlink!=1:
@@ -183,6 +184,14 @@ def read_one(path, now):
         if len(b)>262144 or s.st_mtime > now+60:
             raise ValueError('size or clock')
     doc = json.loads(b)
+    if doc.get('source') in ('ark', 'ark-snapshot'):
+        if target is None:
+            raise Unavailable('请绑定火山方舟官方地址或火山云条目')
+        if s.st_mode & 0o077:
+            raise Unavailable('请将方舟用量文件权限设为 0600')
+        return ark_usage.read(doc, target, now)
+    if target == 'cloud':
+        raise Unavailable('火山云条目仅支持方舟用量来源')
     if doc.get('source')=='google':
         return monitoring(doc, now)
     if doc.get('source')=='cc-switch':
@@ -219,7 +228,9 @@ class Meter:
             self.busy = True
             self.next = time.monotonic()+300
         try:
-            ids = {k for k,r in rows.items() if r.get('kind') in ('api_key','account','token','other','password','membership')
+            ids = {k:ark_usage.scope(r) for k,r in rows.items()
+                   if (r.get('kind') in ('api_key','account','token','other','password','membership')
+                       or (r.get('kind') == 'cloud' and r.get('service') == 'volcengine'))
                    and r.get('watch') is not False and re.fullmatch('[a-f0-9]{32}',k)}
             # Do not capture any row, even temporarily, in a background closure.
             threading.Thread(target=self.collect,args=(ids,),name='activity-meter',daemon=True).start()
@@ -248,12 +259,13 @@ class Meter:
                 raise PermissionError()
             for ident in sorted(ids):
                 try:
-                    value = read_one(self.root/(ident+'.json'),time.time())
+                    value = read_one(self.root/(ident+'.json'), time.time(),
+                                     ids.get(ident) if isinstance(ids, dict) else None)
                 except FileNotFoundError:
                     continue
                 except PermissionError:
                     value = dict(reason='用量文件不可读，请检查本机读取权限')
-                except Unavailable as e:
+                except (Unavailable, ark_usage.Unavailable) as e:
                     value = dict(reason=str(e))
                 except sqlite3.Error:
                     value = dict(reason='无法读取 CC Switch 用量，请检查数据库版本或稍后再试')
@@ -284,5 +296,11 @@ class Meter:
             if rows.get(x['id'], {}).get('watch') is False:
                 x['usage_paused'] = True
             value = (None if x.get('usage_paused') else values.get(x['id'])) or sample(x)
+            if value and 'ark' in value:
+                # A URL edit must not carry cached usage to an unrelated service.
+                try:
+                    ark_usage.select(value['ark'], ark_usage.scope(rows.get(x['id'], {})))
+                except (ValueError, ark_usage.Unavailable):
+                    continue
             if value:
                 x['activity_usage'] = value.copy()

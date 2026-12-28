@@ -327,9 +327,69 @@ const moneyTotals = () => {
 };
 // The few characters a row has room for: what is left, or nothing at all.
 // Usage observations are not balances or proof that a login works.
+const arkProducts = {'coding-plan':'Coding Plan', 'agent-plan':'Agent Plan', 'coding-plan-team':'Coding Plan 团队', 'agent-plan-team':'Agent Plan 团队'};
+const arkLabels = {session:'5 小时', '5h':'5 小时', daily:'每日', weekly:'每周', monthly:'每月'};
+const arkBase = url => /^https:\/\/ark\.(?:cn-beijing\.volcengineapi|cn-(?:beijing|shanghai)\.volces)\.com(?:\/api\/(?:(?:plan|coding)(?:\/v3)?|v3))?\/?$/i.test(url || '');
+const arkOld = u => !Number.isFinite(Date.parse(u.at)) || Date.now() - Date.parse(u.at) > 900000;
+function arkRows(a) {
+  const num = n => Number.isFinite(n) ? n.toLocaleString('en-US', {maximumFractionDigits: 8}) : null;
+  const date = t => Number.isFinite(Date.parse(t)) ? new Date(t).toLocaleString('zh-CN', {hour12:false}) : '';
+  if (Object.hasOwn(arkProducts, a.product)) {
+    if (a.error || a.subscribed === false || !a.periods?.length) throw Error();
+    const tier = ['small','medium','large','max','lite','pro'].includes(a.tier) ? ' · ' + a.tier : '';
+    return [cellOf('订阅', arkProducts[a.product] + tier), a.periods.map(w => {
+      if (!Object.hasOwn(arkLabels, w.label) || w.error) throw Error();
+      const reset = date(w.reset_at);
+      const pct = Number.isFinite(w.percent) && w.percent >= 0 && w.percent <= 100 ? '已用 ' + w.percent + '%' : '';
+      const counts = num(w.used) && num(w.total) && w.total > 0 ? num(w.used) + ' / ' + num(w.total) + (a.product.startsWith('agent-') ? ' AFP' : '') : '';
+      const expired = reset && Date.parse(w.reset_at) <= Date.now();
+      return cellOf(arkLabels[w.label], expired ? '已过重置时间，待刷新' : [pct, counts].filter(Boolean).join(' · ') || '未返回',
+        reset ? '重置 ' + reset : '');
+    })];
+  }
+  if (!/^[A-Za-z0-9][A-Za-z0-9._-]{0,99}$/.test(a.model || '') || a.error || (!a.free_usage && !a.resource_packs?.length)) throw Error();
+  const pack = (name,p) => cellOf(name, num(p.remaining) ? '剩余 ' + num(p.remaining) : '未返回',
+    [num(p.total) && '共 ' + num(p.total), num(p.consumed) && '已用 ' + num(p.consumed), date(p.sync_time)].filter(Boolean).join(' · '));
+  return [h('p', {class:'foot', style:'overflow-wrap:anywhere'}, a.model + ' · 汇总与明细不相加'),
+    a.free_usage ? pack('免费额度', a.free_usage) : null, (a.resource_packs || []).map(p =>
+      pack(p.type === 'FreeInference' ? '免费推理包' : p.type === 'DataPermission' ? '数据权限包' : '资源包', p))];
+}
+function arkPart(x) {
+  const u = x.activity_usage, title = '火山方舟 · 用量';
+  const foot = text => h('p', {class:'foot', style:'overflow-wrap:anywhere'}, text);
+  if (x.usage_owner_required || x.usage_paused) return h('section', {class:'part'}, secHead(title), foot(x.usage_owner_required ? '用量需所有者查看' : '自动查询已关闭'));
+  const code = /\/api\/coding(?:\/|$)/.test(x.base_url), agent = /\/api\/plan(?:\/|$)/.test(x.base_url);
+  const scopes = x.service === 'volcengine' ? ['coding-plan','agent-plan','model'] : [code ? 'coding-plan' : agent ? 'agent-plan' : 'model'];
+  const binding = k => JSON.stringify({source:'ark', profile:'PROFILE', ...(k === 'model' ? {model:'doubao-seed-1-6'} : {product:k})});
+  const preview = h('div', {'aria-live':'polite'});
+  const file = h('input', {type:'file', hidden:true, accept:'.json', onchange:async () => {
+    const f = file.files[0]; file.value = '';
+    if (!f) return;
+    try {
+      if (f.size > 262144) throw Error();
+      const d = JSON.parse(await f.text());
+      if (d.error || !Array.isArray(d.items) || !d.items.length || d.items.length > 50) throw Error();
+      const rows = d.items.map(a => {
+        try { return arkRows(a); }
+        catch { return foot('有一项未返回可用额度，请检查订阅和权限。'); }
+      }).flat(Infinity).filter(Boolean);
+      preview.replaceChildren(foot('本地预览 · 不保存、不上传，不代表实时数据'), ...rows);
+    } catch { preview.replaceChildren(foot('未读到可识别的额度，请核对 JSON、订阅和权限。')); }
+  }});
+  return h('section', {class:'part'}, secHead(title, u?.ark ? (arkOld(u) ? '旧快照' : '已同步') : '未同步'),
+    u?.ark ? [arkRows(u.ark), foot('查询于 ' + new Date(u.at).toLocaleString('zh-CN') + ' · 仅限绑定身份，不代表现金余额。')] : null,
+    u?.reason ? foot(u.reason) : null,
+    h('details', {open:!u?.ark}, h('summary', {}, '怎么查套餐与资源包？'),
+      foot('方舟控制台 → 对应套餐 → 开通管理。CLI 登录后用 arkcli usage plan 查套餐，资源包用 arkcli usage balance --type free-quota --model 模型名。'),
+      h('div', {class:'chips'}, h('button', {class:'chip', onclick:() => file.click()}, '本地预览 CLI JSON'), file), preview,
+      foot('自动同步：在服务端 usage/' + x.id + '.json 绑定，替换 PROFILE 和模型名。团队套餐加 -team。不要填密钥。'),
+      h('div', {class:'chips'}, scopes.map(k => h('button', {class:'chip', onclick:() => copyPlain(binding(k))}, '复制' + (arkProducts[k] || '资源包') + '模板'))),
+      foot('按量地址 /api/v3，Coding Plan 用 /api/coding，Agent Plan 用 /api/plan。各窗口分开计算，重置不是到期。')));
+}
 function meterSide(x) {
   const u = x.activity_usage;
   if (!u || u.reason) return null;
+  if (u.ark) return {text: arkProducts[u.ark.product] || '模型资源包', small: arkOld(u) ? '旧快照' : '查看用量', faint:true};
   const text = known(u.requests) ? inUnit(u.requests, '次') : known(u.tokens) ? inUnit(u.tokens, 'tokens') : known(u.remaining_requests) ? '余 ' + inUnit(u.remaining_requests, '次') : '输出 ' + inUnit(u.output, 'tokens');
   return {text, small: (meterOld(u) ? '旧数据 · ' : '') + u.period, faint: true};
 }
@@ -344,6 +404,11 @@ function meterHint(x) {
 }
 function meterPart(x) {
   const u = x.activity_usage;
+  if (x.service === 'volcengine' || (isKey(x) && arkBase(x.base_url))) {
+    const part = arkPart(x);
+    if (!u || u.ark || u.reason || x.usage_owner_required || x.usage_paused) return part;
+    return h('div', {}, part, meterPart({...x, base_url:'', service:'other'}));
+  }
   if (usageOf(x) || (!u && !isLogin(x) && (!isKey(x) || ['ok','stale'].includes((x.view.balance || {}).state)))) return null;
   const hint = !u && !x.usage_owner_required && !x.usage_paused && !isLogin(x) && (x.provider === 'gemini' || hostOf(x.base_url || '') === 'generativelanguage.googleapis.com') ? '按 Key 查询请求数需绑定 Google Cloud 项目、Key UID 并授权监控读取。' : meterHint(x);
   return h('section', {class: 'part'}, secHead('用量', u && u.period || ''),
@@ -3100,7 +3165,7 @@ const OFFICIAL_URL = [['OpenRouter', 'https://openrouter.ai/api/v1', /openrouter
   ['xAI', 'https://api.x.ai/v1', /(^|\.)x\.ai|grok/, /^xai-/], ['Perplexity', 'https://api.perplexity.ai/v1', /perplexity/, /^pplx-/], ['Kimi', 'https://api.moonshot.cn/v1', /moonshot|kimi/], ['智谱 GLM', 'https://open.bigmodel.cn/api/paas/v4', /bigmodel|zhipu|chatglm/],
   ['阿里百炼', 'https://dashscope.aliyuncs.com/compatible-mode/v1', /dashscope|aliyun|bailian/], ['火山方舟', 'https://ark.cn-beijing.volces.com/api/v3', /volc|doubao/], ['MiniMax', 'https://api.minimaxi.com/v1', /minimax/], ['Mistral', 'https://api.mistral.ai/v1', /mistral/],
   ['硅基流动', 'https://api.siliconflow.cn/v1', /siliconflow/], ['书生 InternAI', 'https://discovery-api.intern-ai.org.cn/v1', /intern-?ai/], ['OpenAI', 'https://api.openai.com/v1', /openai|chatgpt/, /^sk-proj-/]];
-const guessOfficial = (key, url, vendor) => OFFICIAL_URL.find(o => o[3] && o[3].test(key)) || OFFICIAL_URL.find(o => o[2].test(hostOf(url).toLowerCase())) || OFFICIAL_URL.find(o => o[0] === vendor) || null;
+const guessOfficial = (key, url, vendor) => arkBase(url) && url.includes('/api/') ? ['火山方舟', url] : OFFICIAL_URL.find(o => o[3] && o[3].test(key)) || OFFICIAL_URL.find(o => o[2].test(hostOf(url).toLowerCase())) || OFFICIAL_URL.find(o => o[0] === vendor) || null;
 
 const providerOf = url => (PROVIDERS.find(p => hostOf(url).includes(p[0])) || ['', 'other'])[1];
 

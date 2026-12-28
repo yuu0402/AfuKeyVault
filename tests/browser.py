@@ -180,6 +180,27 @@ with sync_playwright() as pw:
         assert js("meterPart(byId('gem')).textContent.includes('Key UID') && meterPart({...byId('gem'),usage_owner_required:true}).textContent.includes('所有者')")
         assert js("meterPart({...byId('gem'),provider:'other',usage_paused:true}).textContent.includes('已关闭')")
         assert js("!amount({...byId('gem'),activity_usage:byId('cli').activity_usage})")
+        assert js("""async () => {
+          const url='https://ark.cn-beijing.volces.com/api/plan/v3';
+          const x={...byId('gem'),base_url:url,provider:'ark',activity_usage:null};
+          const a={product:'agent-plan',tier:'medium',periods:[{label:'5h',percent:100,reset_at:'2021-01-01T01:00:00Z'},
+            {label:'weekly',percent:0,used:0,total:1000},{label:'monthly',percent:99.99}]};
+          const y={...x,activity_usage:{at:new Date().toISOString(),ark:a}};
+          const el=meterPart(y);document.querySelector('.front-col').append(el);
+          const s=el.innerText;
+          const ok=el.scrollWidth<=el.clientWidth+1;el.remove();
+          const form=meterPart(x), input=form.querySelector('input');
+          const dt=new DataTransfer();
+          dt.items.add(new File([JSON.stringify({viewer:{name:'PRIVATE'},items:[{model:'doubao-seed-1-6',
+             free_usage:{remaining:0},resource_packs:[{type:'FreeInference',remaining:-3}]}]})],'ark.json'));
+          input.files=dt.files;input.dispatchEvent(new Event('change'));
+          for(let i=0;i<50 && !form.textContent.includes('剩余');i++) await new Promise(r=>setTimeout(r,10));
+          return ok && s.includes('重置时间') && s.includes('已用 0%') && s.includes('99.99%') &&
+            s.includes('AFP') && !s.includes('100%') && !amount(y) && guessOfficial('',url,'')[1]===url &&
+            !meterPart({...x,usage_owner_required:true}).querySelector('input') &&
+            form.textContent.includes('剩余 -3') && form.textContent.includes('剩余 0') && !form.textContent.includes('PRIVATE');
+        }""")
+        print('PASS',width,'px: Ark windows, expiry, file preview, privacy and resource packs')
         z=loc('.front .quick-keys').inner_text()
         assert '用完' not in z and all(x in z for x in ['查询积分 0','扫描积分 3','解锁次数 2']),z
         info=loc('.front .signins').inner_text()

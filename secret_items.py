@@ -483,7 +483,7 @@ def _login(row, fetch, token):
 
 
 def https(proxy):
-    """One request through the local proxy. OSError with .unsent means nothing left this Mac."""
+    """One HTTPS request. An error with .unsent means no application data was sent."""
     def fetch(host, method, path, headers, body):
         at_home(headers.get("Authorization", "").split(" ")[-1], host)
         try:
@@ -1267,7 +1267,7 @@ def handle(service, path, auth, body):
             if ident not in table:
                 return None
             if table[ident]['kind'] == 'platform' and not boss:
-                fail(403, 'owner_required', '这条平台记录需要所有者权限，请从 Mac 桌面图标重新打开钥匙库。')
+                fail(403, 'owner_required', '这条平台记录需要所有者权限，请使用新的所有者登录码。')
             if at.sensitive(table[ident]) and not boss and (assistant or body != {'probe':True}):
                 raise HttpError(403)
             if op == "delete":

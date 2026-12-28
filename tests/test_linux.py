@@ -128,6 +128,49 @@ class LinuxVault(unittest.TestCase):
             self.assertEqual(request(port, "/api/overview", **auth)[0], 401)
         self.assertFalse((self.store.path/"gw.stop").exists())
 
+    def test_web_crud_across_restart(self):
+        def signin(srv):
+            status, reply, _ = request(srv.server_port, "/api/login", dict(code=web.new_code(self.data)))
+            self.assertEqual(status, 200)
+            return {"X-KV-Session": reply["token"]}
+
+        value = "a disposable note for a round trip"
+        with linux.running(self.store, 0) as srv:
+            auth = signin(srv)
+            create = dict(path="/v2/items", body=dict(kind="note", label="Test note", note=value))
+            status, reply, _ = request(srv.server_port, "/api/do", create, **auth)
+            self.assertEqual(status, 200)
+            ident = reply["item"]["id"]
+            self.assertNotIn(value, json.dumps(reply))
+            self.assertNotIn(value.encode(), self.blob.read_bytes())
+            change = dict(path="/v2/items/"+ident+"/update", body={"label":"Renamed note"})
+            self.assertEqual(request(srv.server_port, "/api/do", change, **auth)[0], 200)
+        reopened = linux.open_store(self.data, self.keys)
+        with linux.running(reopened, 0) as srv:
+            auth = signin(srv)
+            port = srv.server_port
+            status, overview, _ = request(port, "/api/overview", **auth)
+            self.assertEqual(status, 200)
+            self.assertTrue(any(x["id"] == ident and x["label"] == "Renamed note" for x in overview["items"]))
+            self.assertNotIn(value, json.dumps(overview))
+            status, reply, _ = request(port, "/api/reveal", dict(id=ident, action="show"), **auth)
+            self.assertEqual(status, 200)
+            self.assertTrue(reply["api_key"] == value)
+            delete = dict(path="/v2/items/"+ident+"/delete", body={"confirm":ident})
+            self.assertEqual(request(port, "/api/do", delete, **auth)[0], 200)
+            self.assertNotIn(ident, [x["id"] for x in request(port, "/api/overview", **auth)[1]["items"]])
+
+    def test_ssh_forward_host_and_origin(self):
+        with linux.running(self.store, 0) as srv:
+            port = srv.server_port
+            host = "127.0.0.1:18878"
+            body = dict(code=web.new_code(self.data, short=True))
+            self.assertEqual(request(port, "/api/login", body, Host=host)[0], 403)
+            self.assertEqual(request(port, "/api/login", body, Host="127.0.0.1:18879")[0], 403)
+            status, reply, _ = request(port, "/api/login", body, Host=host, Origin="http://"+host)
+            self.assertEqual(status, 200)
+            self.assertEqual(request(port, "/api/overview", Host=host, **{"X-KV-Session":reply["token"]})[0], 200)
+
     def test_secure_cookie(self):
         host = "vault.example.ts.net"
         url = "https://" + host

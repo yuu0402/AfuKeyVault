@@ -193,6 +193,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def local(self):
         host = self.headers.get("Host", "")
+        # Leave 8878 on the client free for an already running Mac vault.
+        if hasattr(self.server, "private_url") and host == "127.0.0.1:18878":
+            return True
         return host in ("127.0.0.1:%d" % self.server.server_port, "localhost:%d" % self.server.server_port)
 
     def guard(self, post):

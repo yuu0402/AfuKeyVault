@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import resource
 import signal
-import stat
 import sys
 import threading
 
@@ -16,7 +15,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 import web
-from production import Detached, ROOT, secure_dir
+from production import Detached, ROOT
 from v5_api import OnlineService
 from v5_checks import HTTPS
 from vault_data import MAGIC, Store, VaultError
@@ -81,8 +80,7 @@ def open_store(data, keys, bootstrap=False):
         gateway().Book(data/"gateway.db", create=True).close()
     with store.locked() as fd:
         store.load(fd)
-    if not stat.S_ISREG((data/"gateway.db").lstat().st_mode):
-        raise VaultError("缺少网关账本")
+    Store._private((data/"gateway.db").lstat(), 0o600, True)
     return store
 
 
@@ -171,6 +169,7 @@ def main():
         import mcp_server as mcp
         Store._private(data.lstat(), 0o700, False)
         mcp.FOLDER = data
+        mcp.table_rows = lambda: []  # never read host-specific command mappings
         mcp.TOOLS = [t for t in mcp.TOOLS if t["name"] in {"vault_report", "list_entries", "entry_report"}]
         return mcp.main()
     store = open_store(data, keys, action == "bootstrap")

@@ -3588,6 +3588,16 @@ function ledgerWeek(g) {
     rows.reverse());
 }
 
+function healthRow(g, row) {
+  const c=g.route_health;
+  if (!c || g.unread || !g.enabled || g.state!=='ready') return null;
+  const heading=c.healthy ? '常规 ' + c.healthy + ' 条' : c.standby ? '仅剩备用渠道' : '暂无空闲且验证通过的渠道';
+  return h('details', {}, h('summary', {class:'foot'}, '对话渠道健康 · ' + heading),
+    row('常规 ' + c.healthy + ' · 备用 ' + c.standby + ' · 冷却 ' + c.cooling,
+      '忙碌 ' + c.busy + ' · 待验证 ' + c.untested + ' · 不可用 ' + c.blocked),
+    h('p', {class:'foot'}, '仅统计 Chat 渠道，不重复计算别名。最近失败或断流的已验证渠道，120 秒内优先级降低。实际可用性还取决于余额和预算。'));
+}
+
 function gatewayCheck(g) {
   const bot = {off:'未启用', starting:'正在连接', online:'轮询正常', invalid:'配置或文件权限不正确',
     auth:'请核对 Bot Token', blocked:'请先私聊 Bot 并发送 /start', conflict:'检查 Webhook 或重复进程',
@@ -3605,7 +3615,8 @@ function gatewayCheck(g) {
   return h('section', {class:'part'}, secHead('接入自检', '不调用模型'),
     row(verdict, '已发工具钥匙 ' + n + (ready && c ? ' · 渠道 ' + c.total + ' · 有测试记录 ' + c.tested + '（含失败）' : '')),
     ready && c ? row('模型入口 ' + models + ' 个（含别名）', '用工具钥匙请求 GET /v1/models 核对清单。发送对话才可能计费。') : null,
-    row('Telegram Bot · ' + (bot[g.telegram] || '未知'), g.telegram === 'online' ? '私聊 /status 查状态，/today 查今日，/yesterday 查昨日，/week 查趋势' : '仅私聊，配置见 README。不接收钥匙。'),
+    healthRow(g,row),
+    row('Telegram Bot · ' + (bot[g.telegram] || '未知'), g.telegram === 'online' ? '私聊 /health 查渠道，/status 查状态，/today 查今日，/yesterday 查昨日，/week 查趋势' : '仅私聊，配置见 README。不接收钥匙。'),
     h('div', {class:'door-do'}, h('button', {class:'btn soft', onclick: async e => {
       const button = e.currentTarget;
       button.disabled = true; button.textContent = '正在复查…';

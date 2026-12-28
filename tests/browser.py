@@ -247,6 +247,18 @@ with sync_playwright() as pw:
           el.remove(); return ok;
         }""")
         print('PASS',width,'px: seven-day owner ledger')
+        assert js("""() => {
+          const route_health={healthy:0, standby:1, cooling:3, busy:2, untested:8, blocked:5};
+          const g={installed:true,enabled:true,state:'ready',tools:[{active:true}],telegram:'online',route_health};
+          const el=gatewayCheck(g);
+          document.querySelector('.front-col').append(el); el.querySelector('details').open=true;
+          const ok=el.scrollWidth<=el.clientWidth+1 && el.textContent.includes('仅剩备用渠道') &&
+            el.textContent.includes('冷却 3') && el.textContent.includes('/health') &&
+            !gatewayCheck({...g,unread:true}).textContent.includes('仅剩备用') &&
+            !gatewayCheck({...g,enabled:false}).textContent.includes('仅剩备用');
+          el.remove();return ok;
+        }""")
+        print('PASS',width,'px: route health')
         z=loc('.front .quick-keys').inner_text()
         assert '用完' not in z and all(x in z for x in ['查询积分 0','扫描积分 3','解锁次数 2']),z
         info=loc('.front .signins').inner_text()

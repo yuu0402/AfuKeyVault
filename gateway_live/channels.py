@@ -47,6 +47,11 @@ def turn_key(msg):
     return hashlib.sha256(json.dumps(msg,sort_keys=True).encode()).digest()
 
 
+def recent_failure(hist,now):
+    # Advisory only: it never changes verification, price, expiry or retry eligibility.
+    return bool(hist and hist[-1][1] in ('failed','truncated') and 0<=now-hist[-1][0]<120)
+
+
 class Channels:
     def __init__(self,db):
         self.db=db; self.credit=collections.Counter(); self.affinity=collections.OrderedDict()
@@ -74,6 +79,38 @@ class Channels:
             elif last[1] in ('tier','permission'): state=last[1]
             elif last[1]!='ok' and (not success or (len(hist)>=2 and all(x[1]=='failed' for x in hist[-2:]))): state='failed'
         return state,hist
+
+    def health(self,s,now):
+        """Read-only chat inventory. Count physical model routes, not aliases or native formats."""
+        from daily import NATIVE_ONLY, PARALLEL
+        counts=dict(healthy=0,standby=0,cooling=0,busy=0,untested=0,blocked=0)
+        if not s.live():
+            return None
+        grouped=collections.defaultdict(list)
+        for r in s.rows.values():
+            grouped[r['vendor']].append((r,s.cool(r,now)))
+        for m,sp in s.catalog.models.items():
+            if m in NATIVE_ONLY or sp[0]=='Anthropic' or not grouped.get(sp[0]):
+                continue
+            valid=s.catalog.valid(m,now)
+            for r,until in grouped[sp[0]]:
+                if not fits(r,m,sp):
+                    continue
+                state,hist=self.state(r,m,sp,now)
+                if not valid or r['expires']<=now:
+                    label='blocked'
+                elif until or state=='cooldown':
+                    label='cooling'
+                elif state in ('pending','testing','first_use'):
+                    label='untested'
+                elif state!='verified':
+                    label='blocked'
+                elif s.busy[r['fp']]>=PARALLEL[sp[0]]:
+                    label='busy'
+                else:
+                    label='standby' if recent_failure(hist,now) else 'healthy'
+                counts[label]+=1
+        return counts
 
     def describe(self,r,m,spec,now):
         state,hist=self.state(r,m,spec,now)
@@ -140,7 +177,7 @@ class Channels:
         names=list(s.catalog.models) if auto else SAME.get(name,[explicit])
         if not auto and not any(m in s.catalog.models for m in names): raise Refused(400,'未知模型，请查看 /v1/models。')
         if signed and (auto or len(names)>1) and not prev: raise Refused(400,'无法确认思考签名来源，请指定原厂商模型名。')
-        options=[]; errors=[]; weights={}; best=0
+        options=[]; errors=[]; weights={}; best=0; tiers={}
         for m in names:
             sp=s.catalog.models.get(m)
             if not sp or sp[0]=='Anthropic' or (signed and old and m!=old): continue
@@ -154,7 +191,16 @@ class Channels:
             if auto or len(names)>1:
                 if p['bytes_upper']+p['cap']>sp[3]:
                     errors.append(Refused(400,'没有符合上下文长度的已实测模型。')); continue
-                metrics=[self.describe(r,m,sp,now) for r in valid]
+                from daily import PARALLEL
+                # Don't drop fallback routes: the final picker still checks the actual wallet.
+                candidates=[]
+                for r in valid:
+                    state,hist=self.state(r,m,sp,now)
+                    if state=='cooldown' or s.cool(r,now) or s.busy[r['fp']]>=PARALLEL[sp[0]]:
+                        continue
+                    candidates.append((1 if recent_failure(hist,now) else 2,r))
+                tier=tiers[m]=max((level for level,_ in candidates),default=0)
+                metrics=[self.describe(r,m,sp,now) for r in ([r for level,r in candidates if level==tier] or valid)]
                 quality=sum((.25+(x['success_rate'] or 0))/(1+min(10,(x['latency_ms'] or 500)/1000)) for x in metrics)/len(metrics)
                 # Preference only, never used for settlement. Don't convert ledger currencies.
                 weights[m]=max(.03,quality/(1+(p['upper']/10000)**.5))
@@ -166,9 +212,10 @@ class Channels:
             raise Refused(503,'没有符合能力且已实测的渠道，请检查余额、冷却或补测。')
         if weights:
             ranks={m:(2 if m in TOP-{'deepseek-flash','perplexity/deepseek-v4.1-flash-1214'} else 1 if m in MAIN else 0) if name=='auto-best' else 0 for m in weights}
-            best=max(ranks.values()); active=[m for m in weights if ranks[m]==best]
+            best=max((tiers[m],ranks[m]) for m in weights)
+            active=[m for m in weights if (tiers[m],ranks[m])==best]
             for m in active: self.credit[name,m]+=weights[m]
-            options.sort(key=lambda x:(x[1]['model']==old,ranks[x[1]['model']],self.credit[name,x[1]['model']]),reverse=True)
+            options.sort(key=lambda x:(tiers[x[1]['model']],x[1]['model']==old,ranks[x[1]['model']],self.credit[name,x[1]['model']]),reverse=True)
             if not prev: self.credit[name,options[0][1]['model']]-=sum(weights[m] for m in active)
         return options
 

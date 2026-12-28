@@ -120,6 +120,7 @@ class LinuxVault(unittest.TestCase):
             self.assertEqual(request(port, "/api/pair", {}, **auth)[0], 409)
             status, owner, _ = request(port, "/v5/gateway/status", **auth)
             self.assertEqual(status, 200)
+            self.assertIsNone(owner['route_health'])
             self.assertEqual(len(owner['ledger_week']), 7)
             self.assertTrue(all(not row for row in owner['ledger_week'].values()))
             gw = self.store.gateway_session

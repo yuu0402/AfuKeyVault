@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import tempfile
 import threading
 import time
 
@@ -113,6 +114,57 @@ def digest(history, yesterday=False):
     return '\n'.join(lines)
 
 
+def route_note(stats):
+    if stats is None:
+        return '没有运行中的对话渠道可供统计。'
+    return ('对话渠道：常规 %d · 备用 %d · 冷却 %d\n忙碌 %d · 待验证 %d · 不可用 %d'
+            '\n依据本地记录，不代表当前余额或上游连通性。') % tuple(
+                int(stats[k]) for k in ('healthy','standby','cooling','busy','untested','blocked'))
+
+
+class AlertClock:
+    """Persist only the time of the most recent alert in the private data directory."""
+    def __init__(self, folder):
+        self.folder = folder
+        self.path = folder/'tg-alert.time'
+
+    def private(self):
+        st = self.folder.lstat()
+        return stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and stat.S_IMODE(st.st_mode) == 0o700
+
+    def last(self):
+        try:
+            if self.private():
+                fd = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+                with os.fdopen(fd, 'rb') as f:
+                    st = os.fstat(fd)
+                    if (stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and st.st_uid == os.getuid()
+                            and stat.S_IMODE(st.st_mode) == 0o600 and st.st_size <= 24):
+                        age = time.time() - float(f.read(25))
+                        if 0 <= age < 60:
+                            return time.monotonic() - age
+        except (OSError, ValueError):
+            pass
+        return -float('inf')
+
+    def save(self):
+        try:
+            if not self.private():
+                return
+            with tempfile.NamedTemporaryFile(dir=self.folder, delete=False) as f:
+                tmp = f.name
+                try:
+                    f.write(('%.3f\n' % time.time()).encode('ascii'))
+                    f.flush()
+                    os.fsync(f.fileno())
+                    os.replace(tmp, self.path)
+                finally:
+                    if os.path.exists(tmp):
+                        os.unlink(tmp)
+        except OSError:
+            pass  # A successful notification must not be resent on a disk error.
+
+
 def snapshot(session):
     if session is None:
         return ('off',), '聚合网关：未启用', '网关未启用，无法读取今日账本。'
@@ -121,7 +173,10 @@ def snapshot(session):
         live = session.live()
         state = 'ready' if live else 'fault' if session.running.is_set() else 'stopped'
         tools = len(set(session.tools.values())) if live else 0
-        report = session.book.report(time.time())
+        now = time.time()
+        channels = getattr(session, 'channels', None)
+        health = channels.health(session, now) if live and channels is not None else None
+        report = session.book.report(now)
         limits = {pool: row['total_limit'] for pool, row in session.limits.items()}
     status = {'ready':'已开启（不代表上游实测通过）', 'fault':'授权或转发进程异常', 'stopped':'已停止'}
     text = '聚合网关：%s\n运行中工具授权 %d · 待结算 %d' % (status[state], tools, int(report['pending']))
@@ -139,10 +194,14 @@ def snapshot(session):
             text += '\n%s 预算占用达到 %d%%（含预占和估算）' % (unit, level)
         values = [n / 1e6 for n in sums+[limit]]
         lines.append('%s 已计量 %.6f · 估算 %.6f · 预占 %.6f · 上限 %.6f' % (unit, *values))
-    return (state, *levels), text, '\n'.join(lines)
+    mode = 'off'
+    if health is not None:
+        mode = 'healthy' if health['healthy'] else 'standby' if health['standby'] else 'unavailable'
+        text += '\n'+route_note(health)
+    return (state, *levels, mode), text, '\n'.join(lines)
 
 
-HELP = '/status 网关状态\n/today 今日账本\n/yesterday 昨日汇总\n/week 近七日趋势\n只读，不接收钥匙。请在内网页面管理。'
+HELP = '/health 对话渠道健康\n/status 网关状态\n/today 今日账本\n/yesterday 昨日汇总\n/week 近七日趋势\n只读，不接收钥匙。请在内网页面管理。'
 
 
 def command(update, user, now):
@@ -153,17 +212,19 @@ def command(update, user, now):
             or msg.get('via_bot') or not 0 <= now-msg.get('date', 0) <= 90):
         return None
     text = msg.get('text')
-    return text if text in ('/start', '/help', '/status', '/today', '/yesterday', '/week') else None
+    return text if text in ('/start', '/help', '/status', '/health', '/today', '/yesterday', '/week') else None
 
 
 class Monitor:
-    def __init__(self, token, user, session, stop, daily_hour=None):
+    def __init__(self, token, user, session, stop, daily_hour=None, alert_clock=None):
         self.token, self.user, self.session, self.stop = token, user, session, stop
         self.daily_hour = daily_hour
         self.last_tick = local_time()
         self.offset, self.previous = None, None
         self.state = 'starting'
-        self.last_reply = self.last_alert = -float('inf')
+        self.alert_clock = alert_clock
+        self.last_reply = -float('inf')
+        self.last_alert = alert_clock.last() if alert_clock else -float('inf')
 
     def send(self, text):
         if not self.stop.is_set():
@@ -200,16 +261,21 @@ class Monitor:
                     parts.append(digest(history))
                 if daily or reply == '/yesterday':
                     parts.append(digest(history, yesterday=True))
-            if reply and reply not in ('/week', '/yesterday'):
+            if reply == '/health':
+                parts.append(status if key[-1] in ('healthy','standby','unavailable') else status+'\n'+route_note(None))
+            elif reply and reply not in ('/week', '/yesterday'):
                 parts.append({'/today': costs, '/status': status}.get(reply, HELP))
-            if alert and reply != '/status':
+            if alert and reply not in ('/status','/health'):
                 parts.append('状态变化\n'+status)
             self.send('\n\n'.join(parts))
             self.last_reply = time.monotonic()
         self.last_tick = max(self.last_tick, clock)
         if alert or self.previous is None:
             self.previous = key
-            self.last_alert = now if alert else self.last_alert
+            if alert:
+                self.last_alert = self.last_reply
+                if self.alert_clock:
+                    self.alert_clock.save()
         self.state = 'online'
 
     def run(self):
@@ -231,7 +297,8 @@ def start(api, folder):
     api.telegram_invalid = False
     try:
         token, user, hour = config(folder/'telegram.json')
-        monitor = Monitor(token, user, getattr(api.store, 'gateway_session', None), api.stop, hour)
+        monitor = Monitor(token, user, getattr(api.store, 'gateway_session', None), api.stop, hour,
+                          AlertClock(api.store.path.parent))
         threading.Thread(target=monitor.run, name='tg-status', daemon=True).start()
         api.telegram = monitor
     except FileNotFoundError:

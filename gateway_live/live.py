@@ -249,6 +249,7 @@ class Session(gw.LabSession):
                 summary=self.channels.summary(self)
                 if action=='channels':
                     return dict(version=gw.form(state,self.generation()),models=available,channel_summary=summary)
+                status['route_health']=self.channels.health(self,time.time())
                 compact,counters=self.channels.compact(summary)
                 status.update(channel_totals=counters,models_total=len(available),channels_url='/v5/gateway/channels')
                 summary=compact
@@ -550,7 +551,7 @@ class Session(gw.LabSession):
             short=upper-self.remaining(app,pool,now)
             if v=='bedrock' and upper>bedrock.remaining(self.book.db,day(now)): raise Refused(429,'Bedrock 今日独立上限 2 美元，剩余额度不足。')
             if short>0: raise Refused(429,'今日额度不足，还差 %.6f %s（已计入在途预占）。'%(short/1e6,pool.split(':')[0]))
-            groups=collections.defaultdict(list); waits=[]; floors=[]; busy=False
+            groups=collections.defaultdict(list); waits=[]; floors=[]; busy=False; standby=set()
             for r in self.rows.values():
                 if r['vendor']!=v or now>=r['expires']: continue
                 if not channels.fits(r,model,self.catalog.models[model]): continue
@@ -563,6 +564,8 @@ class Session(gw.LabSession):
                     if p['probe']!=r['fp']: continue
                 elif state!='verified' and not (state=='first_use' and p and p.get('first')): continue
                 if self.busy[r['fp']]>=PARALLEL[v]: busy=True; continue
+                if channels.recent_failure(hist,now):
+                    standby.add(r['fp'])
                 groups[r['account']].append(r)
             weights={}; wallets={}
             for acct,rows in groups.items():
@@ -573,7 +576,6 @@ class Session(gw.LabSession):
                 if available<upper: floors.append(upper-available); continue
                 weight=available if amounts else 1
                 weights[acct]=weight/(1+sum(self.busy[r['fp']] for r in rows))
-                self.score[acct]+=weights[acct]
                 wallets[acct]=dict(pool=pool,tool=lim['tool_limit'],total=lim['total_limit'],account=acct,balance=balance,floor=FLOOR)
                 if v=='bedrock': wallets[acct]['vendor_limit']=bedrock.LIMIT
             if not weights:
@@ -581,8 +583,15 @@ class Session(gw.LabSession):
                     wait=max(1,math.ceil(min(waits)-now)); raise Refused(429,'厂商限流，请在 %d 秒后重试。'%wait,wait)
                 if busy: raise Refused(429,'所有可用钥匙都在忙，请稍后重试。',1)
                 raise Refused(503,'扣除保底及待对账金额后余额不足，还差 %.6f %s。'%(min(floors)/1e6,pool.split(':')[0]) if floors else '没有可用渠道，待实测、连续失败或授权已过期。')
+            # Keep every wallet's conservative balance floor. Prefer healthy routes only
+            # after filtering for the request's actual cost and any explicit probe target.
+            preferred=[a for a in weights if any(x['fp'] not in standby for x in groups[a])]
+            if preferred:
+                weights={a:weights[a] for a in preferred}
+            for a,w in weights.items():
+                self.score[a]+=w
             acct=max(weights,key=self.score.get); self.score[acct]-=sum(weights.values())
-            r=min(groups[acct],key=lambda x:(self.busy[x['fp']],self.score[x['fp']]))
+            r=min(groups[acct],key=lambda x:(x['fp'] in standby,self.busy[x['fp']],self.score[x['fp']]))
             first=self.channels.state(r,history,self.catalog.models[model],now)[0]=='first_use'
             rid,reason=self.book.reserve(now,app,v,wallets[acct],upper)
             if reason: raise Refused(429,'已到今日上限或账户保底。')

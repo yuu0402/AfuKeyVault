@@ -1,0 +1,172 @@
+"""Optional outbound-only gateway monitor. No vault reads or control operations."""
+import http.client
+import json
+import os
+import re
+import stat
+import threading
+import time
+
+
+def config(path):
+    parent = path.parent.lstat()
+    if (not stat.S_ISDIR(parent.st_mode) or parent.st_uid != os.getuid()
+            or parent.st_mode & 0o077):
+        raise ValueError
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, 'rb') as f:
+        st = os.fstat(f.fileno())
+        if (not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_uid != os.getuid()
+                or stat.S_IMODE(st.st_mode) not in (0o400, 0o600) or st.st_size > 2048):
+            raise ValueError
+        doc = json.loads(f.read(2049))
+    if (set(doc) != {'token', 'user_id'} or type(doc['user_id']) is not int
+            or not 0 < doc['user_id'] < 2**52
+            or not re.fullmatch(r'[1-9]\d{4,15}:[a-zA-Z0-9_-]{30,128}', doc['token'], re.ASCII)):
+        raise ValueError
+    return doc['token'], doc['user_id']
+
+
+class Failure(Exception):
+    def __init__(self, code, delay=0):
+        self.code, self.delay = code, delay
+
+
+def call(token, method, payload):
+    # No redirect following, URL logging, ambient proxies or arbitrary endpoints.
+    c = http.client.HTTPSConnection('api.telegram.org', timeout=35)
+    try:
+        c.request('POST', '/bot'+token+'/'+method, json.dumps(payload).encode(),
+                  {'Content-Type': 'application/json'})
+        r = c.getresponse()
+        raw = r.read(2**20+1)
+        if len(raw) > 2**20:
+            raise Failure(0)
+        doc = json.loads(raw)
+        if r.status != 200 or doc.get('ok') is not True:
+            wait = (doc.get('parameters') or {}).get('retry_after', 0)
+            raise Failure(r.status, wait if type(wait) is int else 0)
+        return doc['result']
+    finally:
+        c.close()
+
+
+def snapshot(session):
+    if session is None:
+        return ('off',), '聚合网关：未启用', '网关未启用，无法读取今日账本。'
+    # Avoid session.request(): that operation can stop an expired session.
+    with session.lock:
+        live = session.live()
+        state = 'ready' if live else 'fault' if session.running.is_set() else 'stopped'
+        tools = len(set(session.tools.values())) if live else 0
+        report = session.book.report(time.time())
+        limits = {pool: row['total_limit'] for pool, row in session.limits.items()}
+    status = {'ready':'已开启（不代表上游实测通过）', 'fault':'授权或转发进程异常', 'stopped':'已停止'}
+    text = '聚合网关：%s\n运行中工具授权 %d · 待结算 %d' % (status[state], tools, int(report['pending']))
+    lines = ['今日网关账本（北京时间；不是厂商余额）']
+    levels = []
+    for pool, unit in [('USD', 'USD'), ('CNY:deepseek', 'CNY')]:
+        if pool not in limits:
+            continue
+        rows = [x for x in report['today'] if x['pool'] == pool]
+        sums = [sum(int(x[k]) for x in rows) for k in ('actual', 'estimated', 'held')]
+        used, limit = sum(sums), int(limits[pool])
+        level = 100 if used >= limit else 80 if used*5 >= limit*4 else 0
+        levels.append(level)
+        if level:
+            text += '\n%s 预算占用达到 %d%%（含预占和估算）' % (unit, level)
+        values = [n / 1e6 for n in sums+[limit]]
+        lines.append('%s 已计量 %.6f · 估算 %.6f · 预占 %.6f · 上限 %.6f' % (unit, *values))
+    return (state, *levels), text, '\n'.join(lines)
+
+
+HELP = '/status 网关状态\n/today 今日账本\n只读，不接收钥匙。请在内网页面管理。'
+
+
+def command(update, user, now):
+    msg = update.get('message') or {}
+    sender, chat = msg.get('from') or {}, msg.get('chat') or {}
+    if (chat.get('type') != 'private' or chat.get('id') != user or sender.get('id') != user
+            or sender.get('is_bot') is not False or msg.get('forward_origin')
+            or msg.get('via_bot') or not 0 <= now-msg.get('date', 0) <= 90):
+        return None
+    text = msg.get('text')
+    return text if text in ('/start', '/help', '/status', '/today') else None
+
+
+class Monitor:
+    def __init__(self, token, user, session, stop):
+        self.token, self.user, self.session, self.stop = token, user, session, stop
+        self.offset, self.previous = None, None
+        self.state = 'starting'
+        self.last_reply = self.last_alert = -float('inf')
+
+    def send(self, text):
+        if not self.stop.is_set():
+            call(self.token, 'sendMessage', dict(chat_id=self.user, text=text, protect_content=True))
+
+    def step(self):
+        query = dict(timeout=20, limit=1, allowed_updates=['message'])
+        if self.offset is not None:
+            query['offset'] = self.offset
+        updates = call(self.token, 'getUpdates', query)
+        if self.stop.is_set():
+            return
+        reply = None
+        for update in updates:
+            ident = update['update_id']
+            if self.offset is None or ident >= self.offset:
+                self.offset = ident+1
+                reply = command(update, self.user, time.time()) or reply
+        key, status, costs = snapshot(self.session)
+        now = time.monotonic()
+        changed = self.previous is not None and key != self.previous
+        alert = changed and now-self.last_alert >= 60
+        if reply:
+            if now-self.last_reply < 1 and self.stop.wait(1-(now-self.last_reply)):
+                return
+            body = {'/today': costs, '/status': status}.get(reply, HELP)
+            if alert and reply != '/status':
+                body += '\n'+status
+            self.send(body)
+            self.last_reply = time.monotonic()
+        elif alert:
+            self.send('状态变化\n'+status)
+            self.last_reply = now
+        if alert or self.previous is None:
+            self.previous = key
+            self.last_alert = now if alert else self.last_alert
+        self.state = 'online'
+
+    def run(self):
+        delay = 1
+        while not self.stop.is_set():
+            try:
+                self.step()
+                delay = 1
+            except Exception as exc:
+                code = exc.code if isinstance(exc, Failure) else 0
+                self.state = {401:'auth', 403:'blocked', 409:'conflict', 429:'limited'}.get(code, 'retry')
+                wait = exc.delay if isinstance(exc, Failure) else 0
+                self.stop.wait(max(delay, min(wait, 86400)))
+                delay = min(300, delay*2)
+
+
+def start(api, folder):
+    api.telegram = None
+    api.telegram_invalid = False
+    try:
+        token, user = config(folder/'telegram.json')
+        monitor = Monitor(token, user, getattr(api.store, 'gateway_session', None), api.stop)
+        threading.Thread(target=monitor.run, name='tg-status', daemon=True).start()
+        api.telegram = monitor
+    except FileNotFoundError:
+        pass
+    except Exception:
+        api.telegram_invalid = True
+
+
+def state(api):
+    if getattr(api, 'telegram_invalid', False):
+        return 'invalid'
+    return getattr(getattr(api, 'telegram', None), 'state', 'off')

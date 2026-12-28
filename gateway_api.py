@@ -549,12 +549,18 @@ def handle(api, auth, action, body=None):
         generation = None if action=='stop' else epoch()
         if hasattr(session,'control'):
             result=session.control(api,fd,vid,state,action,body,generation)
-            if result is not None: return result
+            if result is not None:
+                if action == 'status' and body is None:
+                    import tg_status
+                    result['telegram'] = tg_status.state(api)
+                return result
         if body is None:
             if action == 'candidates':
                 return dict(version=form(state,generation),groups=candidates(state,time.time(),getattr(api,'local_only',False)))
             if action == 'status':
+                import tg_status
                 status = public_status(state,session)
+                status["telegram"] = tg_status.state(api)
                 return dict(version=form(state,epoch()),**status)
             deny(404,'没有这个页面。')
         fields = {'batch':{'changes','version'}, 'tools/create':{'app','version'},

@@ -221,6 +221,19 @@ with sync_playwright() as pw:
           return ok && panel.textContent.includes('共 2 条') && panel.textContent.includes('待绑定') && panel.textContent.includes('需核对');
         }""")
         print('PASS',width,'px: usage coverage, numeric zero, partial errors, plan URL and owner gate')
+        assert js("""() => {
+          const g={installed:true,enabled:true,state:'ready',tools:[{active:true}],models_total:2,
+             models:{auto:'auto'},channel_totals:{total:2,tested:1},telegram:'online'};
+          const el=gatewayCheck(g); document.querySelector('.front-col').append(el);
+          const ok=el.scrollWidth<=el.clientWidth+1 && el.textContent.includes('仍需客户端实测') &&
+            el.textContent.includes('轮询正常') && el.textContent.includes('含失败') &&
+            gatewayCheck({...g,unread:true}).textContent.includes('不能判断') &&
+            gatewayCheck({...g,models:{},models_total:0}).textContent.includes('冷却') &&
+            gatewayCheck({...g,tools:[]}).textContent.includes('先给工具发钥匙') &&
+            gatewayCheck({...g,telegram:'conflict'}).textContent.includes('Webhook');
+          el.remove(); return ok;
+        }""")
+        print('PASS',width,'px: gateway readiness and private bot state')
         z=loc('.front .quick-keys').inner_text()
         assert '用完' not in z and all(x in z for x in ['查询积分 0','扫描积分 3','解锁次数 2']),z
         info=loc('.front .signins').inner_text()

@@ -228,6 +228,8 @@ def serve(store, port):
                 runtime = forward.start(api, ROOT/'gateway_live', address, index)
             except Exception:
                 print('聚合网关不可用，转发已关闭', flush=True)
+            import tg_status
+            tg_status.start(api, APP)
             web.start(api)
         thread = threading.Thread(target=tail.serve_forever, daemon=True)
         thread.start()

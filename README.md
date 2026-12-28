@@ -195,3 +195,18 @@ python3 -B ark_usage.py --profile PROFILE --product coding-plan | docker compose
 ## 第三方组件
 
 见 [第三方声明](THIRD_PARTY_NOTICES.md) 和 [离线引擎来源及校验值](relay_engine/sources.json)。请以 `-B` 运行 Python，避免在离线引擎目录写入字节码导致树校验失败。界面使用的 Simple Icons 图形来源注明于 web/app.js；品牌归各自权利人所有。可选 gpt-load 的版本和校验值见 [下载脚本](tools/gateway.sh)。
+
+## 网关自检与 Telegram Bot（可选）
+
+进入「聚合网关 → 接入自检」，无需打开网关即可查看本地条件。复查只读现有状态，不会发对话、发钥匙、改额度或开启转发。渠道有记录不代表成功，模型入口包含别名；自动路由有候选也不保证上游今天能用。建议用客户端的模型列表功能核对 GET /v1/models，再自行选择是否发送一条可能收费的短对话。不要把上游密钥当作工具钥匙。
+
+Bot 仅从内网主动访问 Telegram，**不需要公网入站端口**。请用独立的 Bot，不与其他轮询器或 Webhook 共用。仅接受预先指定的用户本人私聊。不要发凭据给机器人；它不导入、不转发消息、不提供网关控制。Telegram 会收到回复中的状态和汇总金额；不接受该条件就保持关闭。
+
+1. 通过 Telegram 官方 @BotFather 创建专用 Bot，确认自己的数字用户 ID（不是用户名或 Bot ID）。不需要将 Token 交给任何人。
+2. 在服务私有目录创建单独的 `telegram.json`，内容格式 `{"token":"<BOT_TOKEN>","user_id":123456789}`，替换两个占位值。父目录须为服务用户私有（0700），文件同一用户持有，0400 或 0600，不能是链接。不要在源码、命令参数、历史或日志中放 Token。
+   - macOS 公开版：`~/Library/Application Support/local.afukeyvault.web/telegram.json`；已有自定义安装用其实际 APP 目录。
+   - Linux：`$AFU_KEYS/telegram.json`，默认 Compose 是 keys 卷中的 `/keys/private/telegram.json`（UID 10001）。首次初始化后再放入，运行容器的 keys 卷保持只读。
+3. 重启服务。私聊发送 `/start`、`/status`、`/today`。在自检区检查连接；“轮询正常”只表示收取更新正常，需要收到私聊回复才算收发均成功。停用时移走配置并重启。
+4. 长轮询每次最多等待 20 秒，忽略旧消息、转发、群聊和非指令。首次采样建立基线；运行期间网关开关或授权状态、USD/CNY 各自预算占用档位（80%、100%，含估算与预占）变化时提醒，60 秒内合并变化。金额取自本地网关账本，非云厂商账单。服务或网络离线期间无法保证告警送达。
+
+隔离测试：在装有项目依赖的环境运行 `python3 -B -m unittest discover -s tests -p test_gateway_bot.py -v`。仅使用临时库、回环 HTTP 模拟上游和模拟 Bot API，不触碰在用数据。

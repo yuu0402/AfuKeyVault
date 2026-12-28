@@ -181,7 +181,9 @@ def main():
         stopped = threading.Event()
         signal.signal(signal.SIGTERM, lambda *_: stopped.set())
         with running(store, url=os.getenv("AFU_TAIL_URL"),
-                     gateway_port=18876 if toggle("AFU_GATEWAY") else None):
+                     gateway_port=18876 if toggle("AFU_GATEWAY") else None) as srv:
+            import tg_status
+            tg_status.start(srv.api, keys)
             print("AfuKeyVault ready: 127.0.0.1:8878", flush=True)
             stopped.wait()
     else:

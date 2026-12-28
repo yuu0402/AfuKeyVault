@@ -3563,6 +3563,31 @@ async function reopen() {
   }
 }
 
+function gatewayCheck(g) {
+  const bot = {off:'未启用', starting:'正在连接', online:'轮询正常', invalid:'配置或文件权限不正确',
+    auth:'请核对 Bot Token', blocked:'请先私聊 Bot 并发送 /start', conflict:'检查 Webhook 或重复进程',
+    limited:'限流，稍后自动重试', retry:'连接中断，正在重试'};
+  const n = (g.tools || []).filter(t => t.active).length;
+  const c = g.channel_totals, models = g.models_total;
+  const ready = g.enabled === true && g.state === 'ready';
+  const auto = ready && g.models && g.models.auto === 'auto';
+  const row = (label, value) => h('div', {class: 'line'}, h('span', {class: 'line-text'}, h('b', {}, label), h('small', {}, value)));
+  const verdict = g.unread ? '状态未更新，不能判断' : !g.installed ? '网关未启用' : g.state === 'fault' ? '网关异常，请先停下核对' :
+    !n ? '先给工具发钥匙' : g.price_expired ? '价表过期，暂不可用' : !ready ? '总开关关闭，尚不能转发' :
+    !c ? '缺少渠道数据，请核对模型清单' : !c.total ? '没有匹配的渠道，检查授权和型号' :
+    auto ? '自动路由有候选，仍需客户端实测' : !c.tested ? '渠道尚未实测，先检查模型清单' :
+    !models ? '暂无可选模型，检查预算、余额和冷却' : '请指定模型并核对协议，自动路由未就绪';
+  return h('section', {class:'part'}, secHead('接入自检', '不调用模型'),
+    row(verdict, '已发工具钥匙 ' + n + (ready && c ? ' · 渠道 ' + c.total + ' · 有测试记录 ' + c.tested + '（含失败）' : '')),
+    ready && c ? row('模型入口 ' + models + ' 个（含别名）', '用工具钥匙请求 GET /v1/models 核对清单。发送对话才可能计费。') : null,
+    row('Telegram Bot · ' + (bot[g.telegram] || '未知'), g.telegram === 'online' ? '私聊 /status 查状态，/today 查今日网关账本' : '仅私聊，配置见 README。不接收钥匙。'),
+    h('div', {class:'door-do'}, h('button', {class:'btn soft', onclick: async e => {
+      const button = e.currentTarget;
+      button.disabled = true; button.textContent = '正在复查…';
+      try { await loadGate(false); } finally { button.disabled = false; button.textContent = '重新检查'; }
+    }}, '重新检查')));
+}
+
 function gatePage() {
   const g = gate;
   if (!g) return [pageTop('聚合网关', h('p', {class: 'said'}, '现在读不到，等一会儿再来看。'), {cls: 'plain'})];
@@ -3584,7 +3609,7 @@ function gatePage() {
   return [pageTop('聚合网关', top, {cls: live ? '' : fault ? 'short' : 'plain'}),
     h('div', {class: 'page-in two'}, h('div', {class: 'front-col'},
       saidBox(), priceOld() && inGate().some(c => owners.groups.some(o => o.vendor === priceName() && o.items.includes(c))) ? h('p', {class: 'door-said bad', role: 'status'}, priceNote()) : null, g.unread ? h('p', {class: 'door-said bad', role: 'alert'}, '现在读不到最新情况，下面是刚才看到的。') : null,
-      g.installed ? null : todoPart(ownText, mine, tools),
+      gatewayCheck(g), g.installed ? null : todoPart(ownText, mine, tools),
       live ? null : last, g.installed ? toolsPart(tools) : null, live ? last : null),
     h('div', {class: 'front-col'},
       g.installed ? h('section', {class: 'part'}, secHead('用谁家的'), inUse(mine), accounts) : toolsPart(tools && tools.length ? tools : null)))];
@@ -3865,14 +3890,14 @@ function autoPage() {
   const spent = poolLimits().filter(([pool]) => poolSpent(pool)).map(([pool]) => micro(pool, poolSpent(pool)));
   const top = [h('div', {class: 'main-switch'}, h('p', {class: 'say'}, h('i', {class: 'dot ' + (live ? 's-good' : fault ? 's-dead' : '')}), live ? '开着' + (spent.length ? '，今天花了 ' + spent.join(' 和 ') : Array.isArray(g.today) ? '，今天还没花钱' : '') : fault ? '总闸出了故障' : '关着'),
       toggle('总开关', live, live ? stopAll : reopen, wait || (!live && lacking.length > 0) || fault)),
-    h('p', {class: 'said'}, live ? '总开关开着，所有 AI 工具都从这里走。' : fault ? '先别当它停住了。点一下“全部停下”，还是这样就找技术处理。' : lacking.length ? '工具现在用不了，也花不了钱。要打开，还得先：' + lacking.join('；') + '。' : '总开关关着，工具用不了，也花不了钱。'),
+    h('p', {class: 'said'}, live ? '总开关开着，只有接入并获授权的工具才会从这里走。' : fault ? '先别当它停住了。点一下“全部停下”，还是这样就找技术处理。' : lacking.length ? '工具现在用不了，也花不了钱。要打开，还得先：' + lacking.join('；') + '。' : '总开关关着，工具用不了，也花不了钱。'),
     live || fault || (gateSaid && gateSaid.kind === 'bad') ? stop : lacking.length ? null : h('button', {class: 'btn', disabled: wait, onclick: reopen}, busy.has('door') ? [h('i', {class: 'spin'}), '正在核对…'] : changed ? '重新打开' : '打开网关')];
   const last = g.last_failure ? h('section', {class: 'part'}, secHead('最近一次停下或出错'), h('p', {class: 'why-last'}, stoppedWord(g.last_failure)), live ? h('p', {class: 'foot'}, '这是上一次的事，现在开着。') : null) : null;
   return [pageTop('聚合网关', top, {cls: live ? '' : fault ? 'short' : 'plain'}),
     h('div', {class: 'page-in two'}, h('div', {class: 'front-col'}, saidBox(), askCount() && !wide.matches ? h('button', {class: 'part ask-line', onclick: () => { const at = frame.body.querySelector('.asking'); if (at) at.scrollIntoView({block: 'center', behavior: 'smooth'}); }}, h('span', {}, '有 ' + askCount() + ' 把等你确认是不是自己的'), glyph('next')) : null,
       g.price_expired === true ? h('p', {class: 'door-said bad', role: 'status'}, '价格需要重新核对，已经停止派活。技术核对完就恢复。') : null,
       g.unread ? h('p', {class: 'door-said bad', role: 'alert'}, '现在读不到最新情况，下面是刚才看到的。') : null,
-      usePart(), spentPart(), toolsPart(Array.isArray(g.tools) && g.tools.length ? g.tools : null), wide.matches ? null : awsPart(), channelPart(), last),
+      gatewayCheck(g), usePart(), spentPart(), toolsPart(Array.isArray(g.tools) && g.tools.length ? g.tools : null), wide.matches ? null : awsPart(), channelPart(), last),
     h('div', {class: 'front-col'}, askPart(), autoPart(), wide.matches ? awsPart() : null, stationPart()))];
 }
 

@@ -50,8 +50,13 @@ class Usage(unittest.TestCase):
         exe.touch(mode=0o700)
         def proc(data):
             return NS(returncode=0, stdout=data)
-        with patch.object(m.Path,'home',return_value=self.p),patch.object(m.subprocess,'run') as run:
-            help_text = proc(b'  usage  Show account quota usage')
+        # Docker mounts /tmp noexec. Model both permission outcomes for the simulated executable.
+        with patch.object(m.Path,'home',return_value=self.p), patch.object(m.subprocess,'run') as run, patch.object(m.os,'access',return_value=False) as access:
+            self.assertIn('reason',m.local_agy()[0])
+            access.assert_called_once_with(exe,m.os.X_OK)
+            run.assert_not_called()
+            access.return_value=True
+            help_text = proc('  usage  查看用量'.encode())
             run.side_effect=[help_text,proc(json.dumps(self.agy()).encode())]
             self.assertEqual(m.local_agy()[0]['windows'][0]['fraction'],0)
             self.assertEqual(run.call_args.args[0],[str(exe),'usage','--json'])

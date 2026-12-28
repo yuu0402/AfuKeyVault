@@ -4,7 +4,18 @@ import math
 import re
 import unicodedata
 
-TITLES = dict(password='账号密码', token='令牌', note='备注', cloud='云密钥对', bot='机器人', payment='支付',
+# These are owner-only profiles of the sealed password record, not AI provider keys.
+PROFILES = dict(nezha='哪吒面板', quark_cookie='夸克网盘 Cookie', drive115_cookie='115 网盘 Cookie')
+LOCAL_KINDS = frozenset(PROFILES) | {'ssh'}
+
+
+def display_kind(row):
+    if row.get('kind') == 'password' and row.get('sealed_profile') in PROFILES:
+        return row['sealed_profile']
+    return row.get('kind')
+
+
+TITLES = dict(**PROFILES, password='账号密码', token='令牌', note='备注', cloud='云密钥对', bot='机器人', payment='支付',
               dns='域名和 DNS', database='数据库连接串', ssh='SSH 私钥', certificate='证书', vps='VPS 登录',
               webhook='Webhook', email='邮箱授权码', totp='两步验证', recovery='恢复码', license='软件序列号',
               other='其他', platform='测绘平台', membership='会员订阅')
@@ -22,9 +33,10 @@ ALLOWED = dict(token='github gitlab huggingface cloudflare aws telegram slack di
 # No key material in this dictionary. URLs including webhook tokens, DSNs, PEM and codes use api_key only.
 DETAIL = dict(password='site', token='project scopes', note='topic', cloud='region project', bot='app_id workspace',
               payment='merchant_id environment', dns='domain zone_id', database='host port database',
-              ssh='host port fingerprint', certificate='domain issuer serial', vps='host port', webhook='channel',
+              ssh='host port fingerprint panel node_id', certificate='domain issuer serial', vps='host port', webhook='channel',
               email='smtp_host imap_host', totp='issuer digits period algorithm', recovery='issuer',
               license='product edition seats', other='category', platform='organization', membership='service_name')
+DETAIL.update(dict.fromkeys(PROFILES, ''))
 EXTRA = {'fields','purpose','used_in','linked_account','membership','allow_cli'}
 NUMBERS = {'total','used','remaining','price'}
 DATES = {'resets_at','renewal_at'}

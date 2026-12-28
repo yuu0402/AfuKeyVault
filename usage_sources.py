@@ -40,7 +40,7 @@ SERVICES = {
     '云读数':'aliyun tencent volcengine',
     '不适用':'postgres mysql redis mongodb',
 }
-TYPES = set('api_key account token cloud membership other password payment dns bot webhook email ssh certificate vps database license totp recovery note platform'.split())
+TYPES = set('nezha quark_cookie drive115_cookie api_key account token cloud membership other password payment dns bot webhook email ssh certificate vps database license totp recovery note platform'.split())
 EXCLUDED = set('note email ssh certificate vps database totp recovery webhook'.split())
 SIZE = 262144
 
@@ -74,6 +74,8 @@ def capability(r):
         mode = ('官方查询' if name in DIRECT else '需绑定' if name in EXTERNAL or name == 'Gemini'
                 else '响应读数' if name in RATES else '面板或回执' if name == 'relay' else '回执或快照')
         return dict(mode=mode, detail=MODEL[name], vendor=name, sources=list(EXTERNAL.get(name, ())))
+    if asset_types.display_kind(r) in asset_types.LOCAL_KINDS:
+        return dict(mode='仅保管', detail='不登录、不探测，只按手填日期提醒到期')
     if kind in EXCLUDED:
         return dict(mode='不适用', detail='没有可归属的服务用量')
     if kind in ('membership','license'):

@@ -92,5 +92,83 @@ class TestCredential(TestCase):
             assert name in si.ENV
             proc=subprocess.run([sys.executable,'-I','-B','-c','import os,sys; assert os.environ[sys.argv[1]]==os.environ["AFU_SECRET"]',name],env=env,capture_output=True)
             self.assertEqual(proc.returncode,0);self.assertFalse(proc.stdout);self.assertFalse(proc.stderr)
+class LocalProfiles(TestCase):
+    def setUp(self):
+        self.state = dict(items={}, secrets={}, devices={'d':dict(label='test')})
+
+    def add(self, kind, **options):
+        return si.edit(self.state, dict(kind=kind, api_key='isolated-example-'+kind, **options))
+
+    def test_no_access_even_with_legacy_grant(self):
+        for kind in at.LOCAL_KINDS:
+            x = self.add(kind, **({'base_url':'https://panel.invalid:8443/'} if kind=='nezha' else {}))
+            self.assertFalse(x['allow_ai'])
+            if kind != 'ssh':
+                self.assertEqual(x['kind'], 'password')
+            x['allow_ai'] = True
+            self.assertEqual(si.ai_env(x), {})
+            self.assertFalse(si.auto(x))
+            self.assertFalse(si.due(x, time.time()))
+            y = view(x)
+            self.assertEqual(y['kind'], kind)
+            self.assertTrue(y['sensitive'])
+            self.assertFalse(y['gateway'])
+            self.assertEqual(y['check']['state'], 'manual')
+            self.assertNotIn(x['secret'], json.dumps(y))
+            data = si.assistant_views(self.state, [y])
+            self.assertNotIn(x['secret'], str(data))
+            self.assertNotIn('panel.invalid', str(data))
+            x = si.edit(self.state, dict(label='changed'), x)
+            self.assertEqual(view(x)['kind'], kind)
+            self.assertFalse(x['allow_ai'])
+            with self.assertRaises(HttpError):
+                si.edit(self.state, dict(kind='token'), x)
+
+    def test_profile_permissions(self):
+        srv = NS(store=NS(locked=contextlib.nullcontext, load=lambda fd:(1,self.state)))
+        x = self.add('drive115_cookie')
+        url = '/v2/items/'+x['id']+'/update'
+        for boss, body in [(False,dict(label='test')), (True,dict(allow_ai=True)), (True,dict(allow_cli=True)),
+                           (True,dict(probe=True)), (True,dict(mcp_take='example'))]:
+            with patch.object(si,'owner',return_value=boss), patch.object(si,'require_device',return_value='d'):
+                with self.assertRaises(HttpError) as err:
+                    si.handle(srv, url, None, body)
+                self.assertEqual(err.exception.status,403)
+        with patch.object(si,'owner',return_value=False):
+            self.assertFalse(si.reveal_allowed(srv.store,self.state,'d',x,NS()))
+        with patch.object(si,'owner',return_value=True):
+            self.assertFalse(si.reveal_allowed(srv.store,self.state,'d',x,NS(mcp=True)))
+
+    def test_panel_metadata(self):
+        for address in ('', 'http://panel.invalid', 'https://name@panel.invalid', 'https://panel.invalid?x=1',
+                        'https://panel.invalid:65536', 'https://panel.invalid/x', 'https://panel.invalid#fragment'):
+            with self.assertRaises(HttpError):
+                self.add('nezha',base_url=address)
+        for bad in (dict(node_id='1'), dict(panel='home', node_id='abc'), dict(port='65536')):
+            with self.assertRaises(HttpError):
+                self.add('ssh',fields=bad)
+        x = self.add('ssh',username='demo',fields=dict(panel='home',node_id='54',port='22'))
+        self.assertEqual(view(x)['fields']['node_id'],'54')
+        self.assertNotIn('home',str(si.assistant_views(self.state,[view(x)])))
+        with self.assertRaises(HttpError):
+            self.add('quark_cookie',base_url='https://elsewhere.invalid')
+
+    def test_inventory_fixed_output(self):
+        from datetime import datetime, timezone, timedelta
+        now = datetime.now(timezone.utc)
+        rows = [dict(kind='ssh',label='must-not-appear',expires_at=(now+timedelta(days=d)).isoformat())
+                for d in (-2, 1, 20)]
+        rows += [dict(kind='drive115_cookie',expires_at='invalid'),dict(kind='must-not-appear')]
+        fn = next(t['run'] for t in mcp.TOOLS if t['name']=='credential_inventory')
+        with patch.object(mcp,'overview',return_value=dict(items=rows)):
+            out = fn(dict(days=7))
+            self.assertNotIn('must-not-appear',str(out))
+            self.assertEqual(out['按类型']['SSH 私钥'],dict(总数=3, 已过期=1, 即将到期=1, 期限外=1, 日期未知=0))
+            self.assertEqual(out['按类型']['115 网盘 Cookie']['日期未知'],1)
+            for bad in (dict(days=True),dict(days=0),dict(days=366),dict(url='x')):
+                with self.assertRaises(mcp.Refused):
+                    fn(bad)
+
+
 if __name__=='__main__':
     unittest.main(verbosity=2)

@@ -38,10 +38,13 @@ assert (data/'vault/vault.bin').stat().st_mode & 0o777 == 0o600
 """)
     out = execute("linux_vault.py", "mcp", input="".join(json.dumps(req)+"\n" for req in [
         dict(jsonrpc="2.0", id=1, method="tools/list"),
-        dict(jsonrpc="2.0", id=2, method="tools/call", params={"name":"list_entries","arguments":{}})]))
-    listing, entries = map(json.loads, out.splitlines())
-    assert {x["name"] for x in listing["result"]["tools"]} == {"list_entries","entry_report","vault_report"}
+        dict(jsonrpc="2.0", id=2, method="tools/call", params={"name":"list_entries","arguments":{}}),
+        dict(jsonrpc="2.0", id=3, method="tools/call", params={"name":"credential_inventory","arguments":{"days":7}})]))
+    listing, entries, inventory = map(json.loads, out.splitlines())
+    assert {x["name"] for x in listing["result"]["tools"]} == {"list_entries","entry_report","vault_report","credential_inventory"}
     assert entries["result"]["isError"] is False
+    assert inventory["result"]["isError"] is False
+    assert json.loads(inventory["result"]["content"][0]["text"])["天数"] == 7
     return execute("-c", "import linux_vault as l;s=l.open_store(*l.locations());\nwith s.locked() as fd:print(s.load(fd)[0].hex())")
 
 

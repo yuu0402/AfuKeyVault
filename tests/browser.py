@@ -259,6 +259,23 @@ with sync_playwright() as pw:
           el.remove();return ok;
         }""")
         print('PASS',width,'px: route health')
+        assert js("""() => {
+          for (const kind of ['nezha','quark_cookie','drive115_cookie','ssh']) {
+            const f=otherFields(kind,null,{});
+            f.secret.value='fixture-only';
+            if (kind==='nezha') {
+              if (!f.read().wrong) return false;
+              f.view.querySelector('[aria-label="面板地址"]').value='https://panel.example.invalid';
+            }
+            if (kind==='ssh') f.view.querySelector('[aria-label="登录用户名"]').value='demo';
+            else if (f.secret.type!=='password') return false;
+            const b=f.read().body;
+            if (!b || b.kind!==kind || b.api_key!=='fixture-only' || (kind==='ssh' && b.username!=='demo')) return false;
+            if (!KEPT(kind).includes('仅所有者') || guardPart({kind,ai_allowed:false,ai_source:'unavailable'}).querySelector('button')) return false;
+          }
+          return true;
+        }""")
+        print('PASS',width,'px: sealed profiles')
         z=loc('.front .quick-keys').inner_text()
         assert '用完' not in z and all(x in z for x in ['查询积分 0','扫描积分 3','解锁次数 2']),z
         info=loc('.front .signins').inner_text()

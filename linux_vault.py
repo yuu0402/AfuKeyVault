@@ -170,7 +170,7 @@ def main():
         Store._private(data.lstat(), 0o700, False)
         mcp.FOLDER = data
         mcp.table_rows = lambda: []  # never read host-specific command mappings
-        mcp.TOOLS = [t for t in mcp.TOOLS if t["name"] in {"vault_report", "list_entries", "entry_report"}]
+        mcp.TOOLS = [t for t in mcp.TOOLS if t["name"] in {"vault_report", "list_entries", "entry_report", "credential_inventory"}]
         return mcp.main()
     store = open_store(data, keys, action == "bootstrap")
     if action == "login":

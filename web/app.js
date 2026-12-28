@@ -1692,7 +1692,10 @@ const KINDS = {
   payment: {name: '支付', cat: 'dev', pic: 'card', secret: '支付密钥', hint: 'Stripe 这些，能动钱', from: 'stripe other', need: [box('f', 'environment', '正式还是测试', {of: [['live', '正式，真收钱'], ['test', '测试']]})], more: [box('f', 'merchant_id', '商户号'), DUE]},
   bot: {name: '机器人', cat: 'bot', pic: 'bot', secret: '机器人令牌', hint: 'Telegram、Slack、飞书', from: 'telegram discord slack feishu dingtalk wecom other', need: [], more: [box('f', 'app_id', '应用 ID'), box('f', 'workspace', '哪个团队'), DUE]},
   webhook: {name: '推送地址', cat: 'bot', pic: 'send', secret: '完整网址', hint: '往群里发消息的网址', from: 'feishu dingtalk wecom slack discord other', need: [box('f', 'channel', '发到哪个群')], more: [DUE]},
-  ssh: {name: 'SSH 私钥', cat: 'host', pic: 'term', secret: '私钥', hint: '从 BEGIN 到 END 整段', rows: 5, need: [HOST, PORT], more: [box('f', 'fingerprint', '指纹'), DUE]},
+  ssh: {name: 'SSH 私钥', cat: 'host', pic: 'term', local: true, secret: '私钥', hint: '主机、账号和私钥', rows: 5, need: [HOST, box('b', 'username', '登录用户名'), PORT], more: [box('f', 'fingerprint', '指纹'), box('f', 'panel', '哪吒面板别名'), box('f', 'node_id', '哪吒节点 ID'), DUE]},
+  nezha: {name: '哪吒面板', cat: 'host', pic: 'server', local: true, secret: '面板 API Token', hint: '保管面板地址和令牌，不连接服务器', need: [box('b', 'base_url', '面板地址', {first: true, must: true, hint: 'https://panel.example.com'}), DUE], more: []},
+  quark_cookie: {name: '夸克网盘 Cookie', cat: 'login', pic: 'lock', local: true, secret: 'Cookie', hint: '仅加密保管，不代登录', need: [WHO, DUE], more: []},
+  drive115_cookie: {name: '115 网盘 Cookie', cat: 'login', pic: 'lock', local: true, secret: 'Cookie', hint: '仅加密保管，不代登录', need: [WHO, DUE], more: []},
   vps: {name: '服务器登录', cat: 'host', pic: 'server', secret: '密码', hint: '地址、账号和密码', need: [{...HOST, must: true, first: true}, box('b', 'username', '账号', {must: true, first: true, hint: '比如 root'}), PORT, DUE], more: [], plan: true},
   database: {name: '数据库', cat: 'host', pic: 'db', secret: '整条连接串', hint: 'postgresql:// 这种', from: 'postgres mysql redis mongodb other', need: [], more: [HOST, PORT, box('f', 'database', '库名'), box('b', 'username', '账号')]},
   certificate: {name: '证书', cat: 'host', pic: 'seal', secret: '证书内容', hint: '从 BEGIN 到 END 整段', rows: 5, need: [box('f', 'domain', '哪个域名的'), DUE], more: [box('f', 'issuer', '谁发的'), box('f', 'serial', '编号')]},
@@ -2088,6 +2091,7 @@ function guardPart(x) {
   const now = aiOf(x), line = (pic, name, says, more) => h('div', {class: 'line flag guard' + (RISKY.includes(x.kind) ? ' risky' : '')}, h('span', {class: 'mark kind'}, icon(pic)), h('span', {class: 'line-text'}, h('b', {}, name), says.filter(Boolean).map(t => h('small', {}, t))), more || null);
   if (!now) return null;
   if (x.service === 'cloudflare_global') return line('lock','全局密钥仅所有者使用',['只在你手动核对时向 Cloudflare 核实邮箱。不交给 AI 或取用命令。']);
+  if (kindOf(x).local) return line('lock', '仅所有者可取用', ['AI 可盘点和整理，不可读取原文。不会自动登录或检测。']);
   if (now === 'look') return line('list', 'AI 只能查看和整理', [x.kind === 'membership' ? '会员只记等级和到期，没有能拿去用的内容' : x.kind === 'account' ? '这里只记了名字，没有能拿去用的内容' : '这一条里没有能拿去用的内容']);
   if (providerEnv(x)) return line(now === 'off' ? 'lock':'spark','允许 AI 用',[
     now === 'off' ? '需逐条授权。开启后，AI 可按名称调用，不用手填环境变量。' :
@@ -2109,7 +2113,7 @@ async function letAi(x, on) {
   toast(kind === 'good' && on && y && aiOf(y) === 'stuck' ? '打开了，不过它现在用不了' : said, kind);
 }
 
-const DETAIL_NAME = {project: '项目', scopes: '权限（你记的）', region: '地区', app_id: '应用 ID', workspace: '团队', merchant_id: '商户号', environment: '环境', domain: '域名', zone_id: '区域 ID', host: '服务器', port: '端口', database: '库名', fingerprint: '指纹', issuer: '哪家的', serial: '编号', channel: '发到哪', smtp_host: '发信服务器', imap_host: '收信服务器', digits: '几位数', period: '几秒一换', algorithm: '算法', product: '软件', edition: '版本', seats: '能装几台', category: '类别', organization: '组织', service_name: '哪家的会员', topic: '主题', site: '网站'};
+const DETAIL_NAME = {panel: '哪吒面板别名', node_id: '哪吒节点 ID', project: '项目', scopes: '权限（你记的）', region: '地区', app_id: '应用 ID', workspace: '团队', merchant_id: '商户号', environment: '环境', domain: '域名', zone_id: '区域 ID', host: '服务器', port: '端口', database: '库名', fingerprint: '指纹', issuer: '哪家的', serial: '编号', channel: '发到哪', smtp_host: '发信服务器', imap_host: '收信服务器', digits: '几位数', period: '几秒一换', algorithm: '算法', product: '软件', edition: '版本', seats: '能装几台', category: '类别', organization: '组织', service_name: '哪家的会员', topic: '主题', site: '网站'};
 // Its log in the same words: only a plain refusal is a failure; a question without an answer is not.
 const toldSo = x => ({...x, view: {...x.view, history: x.view.history.map(e => e.ok !== false || /不认|停用|撤销|不接受|不被接受|格式不对|缺 Access/.test(e.text || '') ? e : {...e, ok: null, title: '去官方查，没查成', text: whySaid({reason: e.text})})}});
 // What a permission lets the holder do, in everyday words; one we have no words for is shown as it is.
@@ -2186,7 +2190,7 @@ function otherFields(kind, old, seed, planOnly) {
   const wanted_ = service => b => !b.only || b.only === service;
   let service = old ? old.service : set.service || (k.from ? '' : 'other');
   const head = h('div', {class: 'chips wrap'}), special = h('div', {class: 'form'});
-  const secret = k.secret ? h(k.rows ? 'textarea' : 'input', {type: k.rows ? null : 'text', rows: k.rows || null, class: 'mono' + (k.rows ? '' : ' mask'), autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': k.secret, placeholder: old ? '不改就留空' : null}) : null;
+  const secret = k.secret ? h(k.rows ? 'textarea' : 'input', {type: k.rows ? null : k.local ? 'password' : 'text', rows: k.rows || null, class: 'mono' + (k.rows && !k.local ? '' : ' mask'), autocomplete: 'off', autocapitalize: 'none', spellcheck: 'false', 'aria-label': k.secret, placeholder: old ? '不改就留空' : null}) : null;
   if (secret && set.api_key) secret.value = set.api_key;
   const from = k.from ? k.from.split(' ') : null;
   if (from && old && !from.includes(old.service)) from.unshift(old.service);
@@ -2230,6 +2234,7 @@ function otherFields(kind, old, seed, planOnly) {
     if (kind==='token' && service==='cloudflare_global' && !/^[^ @]+@[^ @]+[.][^ @]+$/.test(el['b.username'].value.trim())) return wrong('请填 Cloudflare 注册邮箱。');
     if (kind==='token' && service==='cloudflare' && typed.startsWith('cfk_')) return wrong('请选择 Cloudflare Global API Key，并填写注册邮箱。');
     if (kind==='token' && service==='cloudflare' && typed.startsWith('cfat_') && !el['b.account'].value.trim()) return wrong('请填写账户 ID。');
+    if (kind === 'nezha' && !/^https:\/\/[A-Za-z0-9.-]+(:[0-9]{1,5})?\/?$/.test(el['b.base_url'].value.trim())) return wrong('只填 HTTPS 面板根地址，不含路径和参数。');
     if (typed) body.api_key = typed;
     for (const b of planOnly ? MEMBER : [...k.need, ...k.more, ...(k.plan ? MEMBER : []), box('b', 'label'), box('b', 'purpose'), box('b', 'used_in'), box('b', 'linked_account'), box('b', 'note')]) {
       const c = el[name(b)];
@@ -2263,7 +2268,7 @@ function otherFields(kind, old, seed, planOnly) {
 }
 
 // Choose what it is first; then only its own boxes.
-const USUAL = ['platform', 'membership', 'password', 'token', 'cloud', 'vps'];
+const USUAL = ['platform', 'membership', 'password', 'token', 'cloud', 'vps', 'ssh', 'nezha', 'quark_cookie', 'drive115_cookie'];
 function pickKind() {
   const card = id => h('button', {class: 'line', 'data-kind': id, onclick: () => id === 'api_key' ? openForm(null, true) : otherForm(id)}, h('span', {class: 'mark kind'}, icon(id === 'api_key' ? 'key' : KINDS[id].pic)), h('span', {class: 'line-text'}, h('b', {}, id === 'api_key' ? 'AI 钥匙' : KINDS[id].name), h('small', {}, id === 'api_key' ? '网址加一把 Key' : KINDS[id].hint)), glyph('next'));
   const now = CATS.find(c => c[0] === filters.cat), ids = Object.keys(KINDS), more = h('div', {hidden: true}, ids.filter(id => !USUAL.includes(id)).map(card)), open = h('button', {class: 'more-toggle', 'aria-expanded': 'false', onclick: () => { more.hidden = !more.hidden; open.setAttribute('aria-expanded', String(!more.hidden)); }}, h('span', {}, '还有 ' + (ids.length - USUAL.length) + ' 类'), glyph('next'));
@@ -2271,7 +2276,7 @@ function pickKind() {
     : [h('div', {class: 'kinds'}, ['api_key', ...USUAL].map(card), open, more)], closeModal, true);
 }
 // The line under every form. What it promises about the AI is only ever what the Mac itself has said.
-const KEPT = (kind, x) => '加密放在钥匙库服务器上' + ({off: '。这一条你关掉了，不给 AI 用。', look: '，AI 只能查看和整理。', on: '，AI 能用。不想给它用，点开这一条就能关。', stuck: '，AI 能用。不想给它用，点开这一条就能关。', '': '。'}[x ? aiOf(x) : !aiTold() ? '' : kind === 'membership' ? 'look' : 'on']);
+const KEPT = (kind, x) => KINDS[kind].local ? '加密保管，仅所有者可取用。AI 只整理资料，不读取原文。不自动登录或探测。' : '加密放在钥匙库服务器上' + ({off: '。这一条你关掉了，不给 AI 用。', look: '，AI 只能查看和整理。', on: '，AI 能用。不想给它用，点开这一条就能关。', stuck: '，AI 能用。不想给它用，点开这一条就能关。', '': '。'}[x ? aiOf(x) : !aiTold() ? '' : kind === 'membership' ? 'look' : 'on']);
 function otherForm(kind, old) {
   const f = otherFields(kind, old), note = h('p', {class: 'problem', role: 'alert', hidden: true}), save = h('button', {class: 'tool strong'}, '保存'), had = !!old && Object.values(plan(old).sources || {}).includes('manual');
   const fail = text => { note.textContent = text; note.hidden = false; modal.querySelector('.panel-body').scrollTop = 0; };

@@ -132,6 +132,37 @@ class LinuxVault(unittest.TestCase):
             self.assertEqual(request(port, "/api/overview", **auth)[0], 401)
         self.assertFalse((self.store.path/"gw.stop").exists())
 
+    def test_profile_restart(self):
+        ids = {}
+        def auth(srv):
+            status, reply, _ = request(srv.server_port, "/api/login", dict(code=web.new_code(self.data)))
+            self.assertEqual(status, 200)
+            return {"X-KV-Session": reply["token"]}
+
+        with linux.running(self.store, 0) as srv:
+            headers = auth(srv)
+            for kind in ('ssh', 'nezha', 'quark_cookie', 'drive115_cookie'):
+                body = dict(kind=kind, api_key='fixture-only-'+kind)
+                if kind == 'nezha':
+                    body['base_url'] = 'https://panel.example.invalid'
+                if kind == 'ssh':
+                    body.update(username='fixture', fields=dict(host='host.invalid', panel='test', node_id='9'))
+                status, reply, _ = request(srv.server_port, '/api/do', dict(path='/v2/items', body=body), **headers)
+                self.assertEqual(status, 200, reply)
+                self.assertNotIn('fixture-only-', json.dumps(reply))
+                ids[reply['item']['id']] = kind
+        self.assertNotIn(b'fixture-only-', self.blob.read_bytes())
+        with linux.running(linux.open_store(self.data, self.keys), 0) as srv:
+            headers = auth(srv)
+            status, overview, _ = request(srv.server_port, '/api/overview', **headers)
+            self.assertEqual(status, 200)
+            self.assertNotIn('fixture-only-', json.dumps(overview))
+            self.assertEqual({i['id']:i['kind'] for i in overview['items']}, ids)
+            for ident, kind in ids.items():
+                status, reply, _ = request(srv.server_port, '/api/reveal', dict(id=ident, action='show'), **headers)
+                self.assertEqual(status, 200)
+                self.assertTrue(reply['api_key'] == 'fixture-only-'+kind)
+
     def test_web_crud_across_restart(self):
         def signin(srv):
             status, reply, _ = request(srv.server_port, "/api/login", dict(code=web.new_code(self.data)))

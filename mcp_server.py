@@ -202,6 +202,30 @@ def vault_report(args):
             "需要处理": [brief(x, table) for x in data["items"] if x["view"]["state"] in ("dead", "arrears", "limited")]}
 
 
+def credential_inventory(args):
+    """Count only fixed categories and expiry buckets. No free text, IDs or aliases."""
+    from datetime import datetime, timezone, timedelta
+    if not isinstance(args, dict) or args.keys() - {'days'}:
+        raise Refused('只接受 days。')
+    days = args.get('days', 30)
+    if type(days) is not int or not 1 <= days <= 365:
+        raise Refused('days 应为 1 到 365 的整数。')
+    now = datetime.now(timezone.utc)
+    groups = {}
+    titles = dict(asset_types.TITLES, api_key='模型钥匙', account='模型账号')
+    for x in overview()['items']:
+        name = titles.get(x.get('kind'), '其他')
+        counts = groups.setdefault(name, dict(总数=0, 已过期=0, 即将到期=0, 期限外=0, 日期未知=0))
+        counts['总数'] += 1
+        try:
+            due = datetime.fromisoformat(x['expires_at'].replace('Z', '+00:00'))
+            bucket = '已过期' if due <= now else '即将到期' if due <= now + timedelta(days=days) else '期限外'
+        except (KeyError, ValueError, AttributeError, TypeError, OverflowError):
+            bucket = '日期未知'
+        counts[bucket] += 1
+    return {'天数': days, '按类型': groups}
+
+
 def run_check(args):
     data = overview()
     x = find(data, str(args.get("entry") or ""))
@@ -470,6 +494,8 @@ def tool(name, text, properties, required, run):
 
 TEXT, FLAG = {"type": "string"}, {"type": "boolean"}
 TOOLS = [
+    tool("credential_inventory", "按类型统计凭据与到期情况，不取原文、不查外站，不返回名称或地址。默认未来 30 天。",
+         {"days": {"type": "integer", "minimum": 1, "maximum": 365}}, [], credential_inventory),
     tool("list_entries", "列出钥匙库里的条目：状态、原因、余额、用处、AI 能不能用、取用时的变量名。不含任何密钥原文。",
          {"query": dict(TEXT, description="按名称、厂商、地址搜"),
           "state": dict(TEXT, description="能用/受限/未通过实测/欠费/失效/未测出/没法测（和网页同一套判定）"),
@@ -481,7 +507,7 @@ TOOLS = [
     tool("run_check", "马上测一条。默认只做免费检查；paid=true 会用该厂商的旗舰模型真的发一次很短的请求（花一点额度，受钥匙库次数限制）。",
          {"entry": dict(TEXT, description="id、名称或取用名"), "paid": FLAG}, ["entry"], run_check),
     tool("run_with_secret",
-         "带着一条钥匙、密码、私钥等跑一个命令：内容只进这个命令的环境变量，返回退出码和遮挡后的输出。"
+         "仅对获授权的条目运行命令，不支持 SSH 私钥、网盘 Cookie 或哪吒面板凭据：内容只进这个命令的环境变量，返回退出码和遮挡后的输出。"
          "变量名看 list_entries 的“变量”：主凭据是 AFU_SECRET，账号 AFU_USERNAME，网址 AFU_URL，其他字段是 AFU_ 加字段名"
          "（AFU_HOST、AFU_PORT、AFU_DATABASE、AFU_REGION…）；有取用名的 AI 钥匙沿用自己的变量名（如 OPENAI_API_KEY）。"
          "不经过 shell；要用变量或管道就传 [\"/bin/sh\",\"-c\",\"…\"]。不要打印、转写、另存或外传内容。",

@@ -786,7 +786,10 @@ def view(row, privacy):
     secret = row.get("secret", "")
     login = login_in(row)
     usage = account_usage.view(row, login) if login and auto(row) else None
-    if global_key(row) and not row.get('check'):
+    kind = at.display_kind(row)
+    if kind in at.LOCAL_KINDS:
+        seen = dict(state='manual', reason='仅保管，不代登录，不自动探测；到期日由你填写。', at=None, paused=False)
+    elif global_key(row) and not row.get('check'):
         seen = dict(state='waiting',reason='仅所有者手动核对邮箱，后台不会使用全局密钥',at=None,paused=False)
     elif row.get('service')=='cloudflare' and looks_global(secret):
         seen = dict(state='manual',reason='疑似全局密钥，请编辑并选择 Cloudflare Global API Key，补充邮箱。',at=None,paused=True)
@@ -830,7 +833,7 @@ def view(row, privacy):
                 fields=row.get('fields',{}), purpose=row.get('purpose',''), used_in=row.get('used_in',''),
                 linked_account=row.get('linked_account',''), membership=at.membership(shown(row)),
                 scopes=row.get('scopes',[]), permission_warning=at.warning(row),
-                id=row["id"], kind=row["kind"], service=vendor, provider=vendor,
+                id=row["id"], kind=kind, service=vendor, provider=vendor,
                 label=clean(row["label"]), username=clean(row["username"]), base_url=clean(row["url"]),
                 note=clean(row["note"]), tags=row["tags"], masked_key=("••••…" + tail) if tail else "••••" if secret else "",
                 account=row.get("account", ""), created_at=row["created_at"], updated_at=row["updated_at"],
@@ -864,6 +867,17 @@ def edit(state, body, old=None):
                       ("account", "account")):
         if name in body:
             row[key] = body[name].strip()
+    # Persist new profiles as a non-probing password with explicit deny for older readers.
+    if old is None and row['kind'] in at.PROFILES:
+        row.update(sealed_profile=row['kind'], kind='password')
+    kind = at.display_kind(row)
+    if kind in at.LOCAL_KINDS:
+        row.update(sensitive=True, allow_ai=False)
+        row.pop('cli_grant', None)
+        if body.get('allow_cli') is not None or row['service'] != 'other' or row['account']:
+            raise HttpError(400)
+        if kind in at.PROFILES and not row['label']:
+            row['label'] = at.PROFILES[kind]
     # A note's text is its secret: it is never part of a list.
     given = body.get("api_key") or (body.get("note") if row["kind"] == "note" else "")
     if given:
@@ -943,6 +957,25 @@ def edit(state, body, old=None):
         at.metadata(row,body)
     except (ValueError, TypeError, OverflowError):
         raise HttpError(400) from None
+    if kind in at.PROFILES:
+        if row.get('fields') or row['username'] or not row['secret'].isprintable():
+            fail(400, 'sealed', '凭据请放在专用的单行密文栏里。')
+        if kind == 'nezha':
+            try:
+                origin = urlsplit(row['url'])
+                if (not re.fullmatch(r'https://[A-Za-z0-9.-]+(?::[0-9]{1,5})?/?', row['url'])
+                        or not origin.hostname or origin.port == 0):
+                    raise ValueError()
+            except ValueError:
+                fail(400, 'panel', '只填 HTTPS 面板根地址，不要带路径、账号、查询参数或令牌。')
+            row['url'] = row['url'].rstrip('/')
+        elif row['url']:
+            raise HttpError(400)
+    if kind == 'ssh':
+        fields = row.get('fields', {})
+        node = fields.get('node_id')
+        if node and (not fields.get('panel') or not re.fullmatch('[1-9][0-9]{0,18}', node)):
+            fail(400, 'node', '填节点 ID 时需同时填哪吒面板别名，ID 应为正整数。')
     if row['kind']=='membership' and not row.get('fields',{}).get('service_name'):
         raise HttpError(400)
     if row['kind']=='vps' and not row.get('fields',{}).get('host'):
@@ -998,7 +1031,7 @@ def reveal_allowed(store, state, device, row, event):
         return False
     if getattr(event,'mcp',False) or state['devices'][device]['label'].startswith('AI 接入'):
         return False
-    if global_key(row):
+    if global_key(row) or at.display_kind(row) in at.LOCAL_KINDS:
         return owner(store,state,device)
     if not at.sensitive(row):
         return True
@@ -1014,6 +1047,8 @@ def paired(store, state, device):
 
 def ai_info(row):
     """Whether the owner lets the assistant use this entry. Decided on every request, never written into old rows."""
+    if at.display_kind(row) in at.LOCAL_KINDS:
+        return dict(ai_allowed=False, ai_source='unavailable')
     if global_key(row) or (row.get('secret') or '').startswith('cfk_') or (
             row.get('service')=='cloudflare' and looks_global(row.get('secret',''))):
         return dict(ai_allowed=False,ai_source='unavailable')
@@ -1217,6 +1252,12 @@ def handle(service, path, auth, body):
             raise HttpError(400)
         table = state.get("secrets", {})
         target = table.get(parts[0]) if parts else None
+        kind = at.display_kind(target) if target else body.get('kind')
+        if isinstance(kind, str) and kind in at.LOCAL_KINDS:
+            # Paired MCP may still organize metadata under the checks below.
+            if not (assistant and target and 'mcp_edit' in body):
+                if not boss or assistant or body.keys() & {'allow_cli', 'allow_ai', 'probe', 'mcp_use', 'mcp_take'}:
+                    fail(403, 'owner_only', '仅所有者可管理原文，不允许授权、取用或探测。')
         if body.get('service')=='cloudflare_global' or (target and global_key(target)):
             if not boss or assistant:
                 fail(403,'owner_required','全局密钥仅可由所有者在钥匙库中操作。')

@@ -69,6 +69,23 @@ class Routes(unittest.TestCase):
     def event(self, name, when=0):
         self.s.channels.save(self.a,self.p.model,[self.now+when,name,40,0])
 
+    def test_explicit_model_two_wallets_and_unrelated_line(self):
+        self.p.add_line('b')
+        self.p.add_line('c')
+        self.s.rows['c'].update(models=['unrelated'], money=900000000)
+        self.p.body.update(model=self.p.model)
+        self.p.peer.codes = [200]*4
+        for i in range(4):
+            self.assertEqual(self.p.chat()[0],200)
+        self.assertGreater(self.s.book.debit('a'),0)
+        self.assertEqual(self.s.book.debit('a'),self.s.book.debit('b'))
+        self.assertEqual(self.s.book.debit('c'),0)
+        for k in ('a','b'):
+            self.s.rows[k]['money'] = 0
+        self.assertNotEqual(self.p.chat()[0],200)
+        self.assertEqual(len(self.p.peer.seen),4)
+        self.assertEqual(self.s.book.debit('c'),0)
+
     def test_window_and_evidence(self):
         self.assertEqual(self.health()['healthy'],1)
         self.assertEqual(sum(self.health().values()),1)
